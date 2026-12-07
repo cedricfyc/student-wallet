@@ -1,0 +1,9 @@
+[project]
+name = "studentwallet"
+version = "0.1.0"
+description = "Budget-manager agent for students (MiniCPM5-1B + LangGraph + PostgreSQL)"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
