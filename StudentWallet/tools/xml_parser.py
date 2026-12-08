@@ -72,7 +72,7 @@ def parse_tool_calls(text: str) -> ParseResult:
 
 
 def _parse_function(attributes: str, body: str) -> ToolCall:
-    """Parse one function block."""
+    """Parse one call block into a function block."""
 
     name_match = RegexExpressions._NAME_RE.search(attributes)
 
@@ -106,3 +106,25 @@ def _parse_function(attributes: str, body: str) -> ToolCall:
         name=name,
         arguments=arguments,
     )
+
+
+# ========================= INTENALS ==========================
+def _coerce_scalar(value: str) -> Any:
+    """
+    Convert XML parameter text into Python scalar types.
+    e.g. str into int, float, etc.
+    """
+    value = html.unescape(value.strip())
+
+    # Convert JSON-compatible scalars.
+    if value in ("true", "false", "null") or (
+        value and value[0] in '[{-0123456789'
+    ):
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError:
+            pass
+
+    # Preserve ordinary strings.
+    return value
+
