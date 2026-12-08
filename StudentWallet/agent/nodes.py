@@ -1,6 +1,8 @@
+import json
+
 from StudentWallet.agent.state import AgentRuntime, AgentState
 from StudentWallet.expansions.budget import BudgetExceeded, budget_message
-from StudentWallet.expansions.memory import log_tool_into_context
+from StudentWallet.expansions.enum import log_tool_into_context
 
 
 class AgentNodes:
