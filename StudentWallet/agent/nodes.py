@@ -1,6 +1,6 @@
 from StudentWallet.agent.state import AgentRuntime, AgentState
 from StudentWallet.expansions.budget import BudgetExceeded, budget_message
-
+from StudentWallet.expansions.memory import log_tool_into_context
 
 
 class AgentNodes:
@@ -49,7 +49,7 @@ class AgentNodes:
                 "final_response": parsed.text or "(The model returned an empty answer.)"}
 
 
-    def run_tools(self, state: AgentState) -> AgentState:
+    def run_tools_node(self, state: AgentState) -> AgentState:
         """Run tools, account for budget and log tool call"""
         rt = self.rt
         turn_id = state["turn_id"]
@@ -62,7 +62,7 @@ class AgentNodes:
 
             # Unknown tool: costs nothing, the model just gets an error back
             if spec is None:
-                self._reply(turn_id, call.name, status="error",
+                log_tool_into_context(turn_id, call.name, status="error",
                             payload={"error": f"unknown tool '{call.name}'."
                                      f"Available tools are: {', '.join(rt.registry.names())}"})
                 continue
@@ -76,8 +76,8 @@ class AgentNodes:
                 break # skip all remaining calls this turn
 
             # 2) Human confirmation for risky tools. A "no" costs nothing.
-            if spec.requires_confirmation and not rt.confirm(spec, call.arguments):
-                self._reply(turn_id, spec.name, "cancelled",
+            if spec.requires_confirmation and not rt._confirm(spec, call.arguments):
+                log_tool_into_context(turn_id, spec.name, "cancelled",
                             {"message": "The user declined this action. Do not retry it."})
                 continue
 
@@ -86,13 +86,39 @@ class AgentNodes:
             rt.memory.record_tool_call(turn_id, spec.name, call.arguments, spec.cost)
             tools_used.append(spec.name)
             status, payload = self._execute(spec.name, call.arguments)
-            self._reply(turn_id, spec.name, status, payload)
+            log_tool_into_context(turn_id, spec.name, status, payload)
 
         update["tools_used"] = tools_used
         return update
 
 
-    def finalize(self, state: AgentState) -> AgentState:
+    def _execute(self, name: str, arguments: dict) -> tuple[str, dict]:
+        """Run one tool and convert ANY outcome into a (status, payload) pair.
+
+        Tool problems must never crash the agent; the model gets the error
+        text and can explain it to the student or try again.
+        """
+        try:
+            result = self.rt.registry.execute(name, arguments, self.rt.tool_defaults())
+            return "ok", {"result": result}
+        except ToolError as error:
+            return "error", {"error": str(error)}
+        except NotImplementedError:
+            return "error", {"error": f"tool '{name}' is not implemented yet"}
+        except Exception as error:  # bug or DB failure inside the tool
+            return "error", {"error": f"{type(error).__name__}: {error}"}
+
+
+    def _reply(self, turn_id: str, name: str, status: str, payload: dict) -> None:
+        """Log a tool outcome and put it into the model's context (truncated)."""
+        text = json.dumps(obj={"status": status, **payload}, default=str, ensure_ascii=False)
+        limit = self.rt.settings.tool_result_max_chars
+        if len(text) > limit:
+            text = text[:limit] + f"... [truncated, {len(text) - limit} more characters]"
+        self.rt.memory.record_tool_result(turn_id, name, status, text)
+
+
+    def finalise_node(self, state: AgentState) -> AgentState:
         """Guarantee that `final_response` exists. Budget/error notices are
         written by the nodes above."""
         if state.get("final_response"):
