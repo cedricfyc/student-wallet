@@ -108,7 +108,7 @@ def _parse_function(attributes: str, body: str) -> ToolCall:
     )
 
 
-# ========================= INTENALS ==========================
+# ========================= INTERNALS ==========================
 def _coerce_scalar(value: str) -> Any:
     """
     Convert XML parameter text into Python scalar types.

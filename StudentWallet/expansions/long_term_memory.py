@@ -1,13 +1,12 @@
-import uuid
 import json
 from typing import Any
-from psycopg2 import Jsonb
+from psycopg.types.json import Jsonb
 
 from StudentWallet.expansions.enum import EventType
 
 
 # =============================================================== long-term store
-class PostgresEventStore():
+class PostgresEventStore:
     """Persists events in the `agent_sessions` and `agent_events` tables."""
 
     def __init__(self, db) -> None:
@@ -21,14 +20,14 @@ class PostgresEventStore():
             user_id: ID of the user
             budget_policy: Budget policy of current session
         """
-        row = self.db.fetch_one(
-            "INSERT INTO agent_sessions (student_id, budget_policy) "
+        row = self.database.fetch_one(
+            "INSERT INTO agent_sessions (user_id, budget_policy) "
                         "VALUES (%s, %s) RETURNING id",
                         (user_id, Jsonb(budget_policy)),
                     )
         return str(row["id"])
 
-    def log_event(self, session_id: uuid, turn_id: uuid, event_type: EventType, payload: dict[str, Any], cost: int=0) -> None:
+    def log_event(self, session_id: str, turn_id: str, event_type: EventType, payload: dict[str, Any], cost: int=0) -> None:
         """
         Append event information into DB
 
@@ -39,7 +38,7 @@ class PostgresEventStore():
             payload: Dict of content to store
             cost: Optional cost to event
         """
-        self._db.execute(
+        self.database.execute(
             "INSERT INTO agent_events (session_id, turn_id, event_type, payload, cost) "
             "VALUES (%s, %s, %s, %s, %s)",
             (session_id, turn_id, event_type.value, Jsonb(payload, dumps=lambda o: json.dumps(o, default=str)), cost),
@@ -53,10 +52,10 @@ class PostgresEventStore():
             user_id: ID of the user
             limit: Maximum number of entries to retrieve
         """
-        rows = self._db.fetch_all(
+        rows = self.database.fetch_all(
             "SELECT e.event_type, e.payload->>'content' AS content "
             "FROM agent_events e JOIN agent_sessions s ON s.id = e.session_id "
-            "WHERE s.student_id = %s AND e.event_type IN (%s, %s) "
+            "WHERE s.user_id = %s AND e.event_type IN (%s, %s) "
             "ORDER BY e.id DESC LIMIT %s",
             (user_id, EventType.USER_QUERY, EventType.ASSISTANT_RESPONSE, limit),
         )

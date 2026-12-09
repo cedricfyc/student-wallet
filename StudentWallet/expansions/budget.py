@@ -1,203 +1,122 @@
 """The agent's action budget.
 
-WHY THIS EXISTS
----------------
-A 1B-parameter model can loop, hallucinate tool calls or spam write operations
-on a real financial database. The budget is a hard, code-enforced ceiling on
-what the agent may do. The model cannot talk its way around it, because the
-check happens in Python *before* any model call or tool call is executed.
+WHY IT EXISTS
+    A 1B model can loop, hallucinate tool calls or spam writes on a financial
+    database. The budget is a hard ceiling enforced in Python BEFORE any model
+    call or tool call runs, so the model cannot talk its way around it.
 
-HOW IT WORKS
-------------
-Everything the agent does costs "credits":
+THE IDEA IN ONE PARAGRAPH
+    Every action costs "credits" (model call = 1, read tool = 1, plan tool = 3,
+    write tool = 5 by default). Each spend is appended to a LEDGER: a plain list
+    of dicts stored in the graph state (see AgentState.ledger in graph.py).
+    Because the ledger is part of the state, the Postgres checkpointer saves it
+    for free. There are NO counters to keep in sync: "how much has this turn
+    spent?" is simply a sum over the ledger.
 
-    * every model call ........ `llm_call_cost`   (default 1)
-    * a read tool ............. 1   (set per tool, see tools/registry.py)
-    * a planning tool ......... 3
-    * a write tool ............ 5
+THE FOUR LIMITS (configured in config.py via BudgetPolicy)
+    turn_limit           credits per user query
+    session_limit        credits per CLI session
+    max_steps_per_turn   model calls per user query (loop guard)
+    max_writes_per_turn  write-tool calls per user query
 
-Four independent limits are enforced (all configurable, see config.py):
+HOW graph.py USES THIS MODULE
+    entries = charge(ledger, policy, turn_id, session_id, [("llm_call", 1, "llm")])
+    -> returns new ledger entries (the node puts them in the state), or raises
+       BudgetExceeded and nothing is charged.
 
-    1. turn_limit          credits per user query
-    2. session_limit       credits per CLI session
-    3. max_steps_per_turn  number of model calls per user query (loop guard)
-    4. max_writes_per_turn number of write-tool calls per user query
-
-When any limit would be exceeded, `BudgetExceeded` is raised and the graph
-stops the turn with an explanation. Nothing is partially charged: a charge
-either succeeds completely or raises.
-
-This module has NO dependencies on the rest of the project, so it is easy to
-unit-test and to reuse.
+This module imports nothing from the rest of the project, so it is easy to test:
+    charge([], BudgetPolicy(turn_limit=2), "t1", "s1", [("tool:x", 3, "plan")])
+    # -> raises BudgetExceeded("turn", ...)
 """
-from dataclasses import dataclass, field
+
+import enum
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import TypedDict
 
-from StudentWallet.agent.state import AgentState
+from StudentWallet.expansions.enum import ActionType
 
 
+# ============================================================= data structures
 class BudgetExceeded(Exception):
     """
-    Raise when an action would break the agent's budget limits
-
-    Attributes:
-        scope: which limit was hit: "turn", "session", "steps" or "writes"
+    An action would break a limit.
+    'scope' informs which one it is: "turn", "session", "steps" or "writes".
     """
+
     def __init__(self, scope: str, message: str):
         super().__init__(message)
         self.scope = scope
 
 
 @dataclass(frozen=True)
-# Static limits, no changing
 class BudgetPolicy:
-    """Built from Settings retrieved"""
+    """The static limits (the defaults are overridden by the env vars in config.py)."""
     turn_limit: int = 30
     session_limit: int = 300
     max_steps_per_turn: int = 8
     max_writes_per_turn: int = 3
     llm_call_cost: int = 1
 
-
-@dataclass(frozen=True)
-class LedgerEntry:
-    """One line of the spending history (useful for debugging / auditing)."""
-    reason: str
-    cost: int
-    turn_spent: int
-    session_spent: int
-    timestamp: str
-
-
-@dataclass
-class AgentBudget:
-    """
-    Tracks spending against the budget policy, BudgetPolicy
-
-    Typical use:
-        budget.start_turn()                    # when a new user query arrives
-        budget.charge_llm_call()               # before every model call
-        budget.check_tool(cost, is_write)      # before asking the user to confirm
-        budget.charge_tool("add_expense", cost, is_write)   # before running it
-    """
-    policy: BudgetPolicy
-    session_spent: int = 0
-    turn_spent: int = 0
-    steps_this_turn: int = 0
-    writes_this_turn: int = 0
-    ledger: list[LedgerEntry] = field(default_factory=list)
-
-    def start_turn(self) -> None:
-        """Reset the pre-turn counters. The session counter keeps running."""
-        self.turn_spent = 0
-        self.writes_this_turn = 0
-        self.steps_this_turn = 0
-
-    # ================= READ-ONLY ================= #
-    @property
-    # Function to obtain properties
-    def turn_remaining(self) -> int:
-        """The remaining budget credits in a given run"""
-        return self.policy.turn_limit - self.turn_spent
-
-    @property
-    def session_remaining(self) -> int:
-        """The remaining budget credits in a given session"""
-        return self.policy.session_limit - self.session_spent
-
-    def can_afford(self, cost: int) -> bool:
-        """True if `cost` credits fit in both the turn and session budget."""
-        return cost <= self.turn_remaining and cost <= self.session_remaining
-
-    def summary(self) -> dict[str, Any]:
-        """
-        Snapshot for logging and for the CLI status line.
-        :return: dict[properties, current values]
-        """
-        return {
-            "turn_spent": self.turn_spent,
-            "turn_limit": self.policy.turn_limit,
-            "session_spent": self.session_spent,
-            "session_limit": self.policy.session_limit,
-            "steps_this_turn": self.steps_this_turn,
-            "writes_this_turn": self.writes_this_turn,
-        }
-
-    # ================= CHARGING ================= #
-    def charge_llm_call(self) -> int:
-        """
-        Charge one model call. Also enforces the max steps loop guard.
-
-        :return: Cost that was charged
-        """
-        if self.steps_this_turn >= self.policy.max_steps_per_turn:
-            raise BudgetExceeded(
-                scope="steps",
-                message=f"step limit reached ({self.policy.max_steps_per_turn} model "
-                "calls for one request)",
-            )
-        cost = self.policy.llm_call_cost
-        self._ensure_affordable(cost)
-        self.steps_this_turn += 1
-        self._spend(cost, reason="llm_call")
-        return cost
-
-
-    def check_tool(self, cost: int, is_write: bool) -> None:
-        """Raise BudgetExceeded if a tool call would not be allowed.
-
-        Does NOT charge anything. Call this first, then (for tools that need
-        it) ask the user to confirm, then call `charge_tool`. That way a
-        declined confirmation costs nothing.
-        """
-        self._ensure_affordable(cost)
-        if is_write and self.writes_this_turn >= self.policy.max_writes_per_turn:
-            raise BudgetExceeded(
-                scope="writes",
-                message=f"write limit reached ({self.policy.max_writes_per_turn} "
-                        f"database changes for one turn/request"
-            )
-
-
-    def charge_tool(self, name: str, cost: int, is_write: bool) -> None:
-        """Charge a tool call (re-checks the limits, then spends)"""
-        self.check_tool(cost, is_write)
-        if is_write:
-            self.writes_this_turn += 1
-        self._spend(cost, reason=f"tool used: {name}")
-
-    # ================= INTERNAL METHODS ================= #
-    def _ensure_affordable(self, cost: int) -> None:
-        if cost > self.turn_remaining:
-            raise BudgetExceeded(
-                "turn",
-                f"turn budget exhausted ({self.turn_spent}/"
-                f"{self.policy.turn_limit} credits used, next action costs {cost})",
-            )
-        if cost > self.session_remaining:
-            raise BudgetExceeded(
-                "session",
-                f"session budget exhausted ({self.session_spent}/"
-                f"{self.policy.session_limit} credits used, next action costs {cost})",
-            )
-
-    def _spend(self, cost: int, reason: str) -> None:
-        self.turn_spent += cost
-        self.session_spent += cost
-        self.ledger.append(
-            LedgerEntry(
-                reason=reason,
-                cost=cost,
-                turn_spent=self.turn_spent,
-                session_spent=self.session_spent,
-                timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            )
+    @classmethod
+    def from_settings(cls, s) -> "BudgetPolicy":
+        return cls(
+            turn_limit=s.turn_budget,
+            session_limit=s.session_budget,
+            max_steps_per_turn=s.max_steps_per_turn,
+            max_writes_per_turn=s.max_writes_per_turn,
+            llm_call_cost=s.llm_call_cost,
         )
 
+class LedgerEntry(TypedDict):
+    """One line of spending history. Kept as a dict so the checkpointer can
+    serialize it without any custom code."""
 
-def budget_message(error: BudgetExceeded, state: AgentState) -> str:
-    done = state.get("tools_used", [])
-    what = f" Actions completed so far: {', '.join(done)}." if done else ""
-    return (f"I had to stop because of my action budget: {error}.{what} "
-            "You can ask again to continue.")
+    turn: str               # turn id: which user query caused the spend
+    session: str            # session id: which CLI run
+    reason: str             # "llm_call" or "tool:<tool name>"
+    cost: int               # credits spent
+    action_type: str        # llm / read / plan / write
+    ts: str                 # UTC timestamp (for debugging and audits)
+
+
+class Usage(TypedDict):
+    """What has been spent so far: what `ask()` returns as `reply.budget`."""
+
+    turn: int      # credits spent in this turn
+    session: int   # credits spent in this session
+    steps: int     # model calls in this turn
+    writes: int    # write-tool calls in this turn
+
+
+# ================================================================ reading state
+def usage(ledger: list[LedgerEntry], turn_id: str, session_id: str) -> Usage:
+    """Summarise the ledger for one turn / one session."""
+    # The ledger keeps growing across resumed sessions, so only count entries
+    # of the current session; then narrow to the current turn.
+    in_session = [entry for entry in ledger if entry["session"] == session_id]
+    in_turn = [entry for entry in in_session if entry["turn"] == turn_id]
+    return {
+        "turn": sum(entry["cost"] for entry in in_turn),
+        "session": sum(entry["cost"] for entry in in_session),
+        "steps": sum(entry["action_type"] == ActionType.LLM for entry in in_turn),
+        "writes": sum(entry["action_type"] == ActionType.WRITE for entry in in_turn),
+    }
+
+
+def tools_used(ledger: list[LedgerEntry], turn_id: str) -> list[str]:
+    """Names of the tools that were charged (= executed) in this turn."""
+    return [
+        entry["reason"].removeprefix("tool:")
+        # Go through ledger for entries within the current turn that are tool charges
+        for entry in ledger
+        if entry["turn"] == turn_id and entry["reason"].startswith("tool:")
+    ]
+
+# ================================================================= charging
+def _check(used: Usage, policy: BudgetPolicy, cost: int, action_type: ActionType) -> None:
+    """Raise BudgetExceeded error if ONE more action of this type/cost is not allowed."""
+    if action_type == ActionType.LLM and used["steps"] >= policy.max_steps_per_turn:
+        raise BudgetExceeded(
+            ""
+        )

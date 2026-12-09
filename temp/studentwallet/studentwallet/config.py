@@ -42,7 +42,7 @@ class Settings:
     student_id: int
     account_id: int
 
-    # --- Agent budget (see budget.py) ---------------------------------------
+    # --- Agent budget (see budget_obsolete.py) ---------------------------------------
     turn_budget: int           # max credits the agent may spend per user query
     session_budget: int        # max credits per CLI session
     max_steps_per_turn: int    # max model calls per user query (loop guard)

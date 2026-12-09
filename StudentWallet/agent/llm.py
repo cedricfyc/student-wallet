@@ -13,8 +13,8 @@ class LlamaCppChatModel:
             kwargs["chat_format"] = settings.chat_format
         self._llm = Llama(
             model_path=settings.model_path,
-            n_ctx=settings.n_ctx,
-            n_gpu_layers=settings.n_gpu_layers,
+            temperature=settings.temperature,
+            max_tokens=settings.max_new_tokens,
             verbose=False,
             **kwargs,
         )

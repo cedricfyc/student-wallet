@@ -25,7 +25,7 @@ Nodes (all methods of `AgentNodes`, so they can be unit-tested without LangGraph
     finalize     make sure there is a final answer to show the user
 
 THE BUDGET IS ENFORCED HERE: no model call and no tool call happens without
-passing through `AgentBudget` first (see budget.py).
+passing through `AgentBudget` first (see budget_obsolete.py).
 
 State fields (AgentState) are only the data that flows between nodes. The
 long-lived objects (model, memory, budget, registry) live in `AgentRuntime`.

@@ -23,7 +23,7 @@ What the registry derives automatically
 So: keep type hints and docstrings accurate - the 1B model only knows what the
 registry renders from them.
 
-Tool kinds and their default budget cost (see budget.py):
+Tool kinds and their default budget cost (see budget_obsolete.py):
     READ  = 1 credit   (look something up)
     PLAN  = 3 credits  (calculate / forecast / simulate)
     WRITE = 5 credits  (changes the database; also capped per turn)

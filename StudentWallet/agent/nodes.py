@@ -2,7 +2,7 @@ import json
 
 from StudentWallet.agent.state import AgentRuntime, AgentState
 from StudentWallet.expansions.budget import BudgetExceeded, budget_message
-from StudentWallet.expansions.enum import log_tool_into_context
+from StudentWallet.tools.xml_parser import parse_tool_calls, strip_thinking
 
 
 class AgentNodes:

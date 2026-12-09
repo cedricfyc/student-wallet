@@ -3,7 +3,7 @@
 Quick map of the package (read README.md for the long version):
 
     config.py      Settings loaded from environment variables
-    budget.py      AgentBudget: limits what the *agent* is allowed to do
+    budget_obsolete.py      AgentBudget: limits what the *agent* is allowed to do
     xml_parser.py  Turns the model's raw text into structured tool calls
     prompts.py     Builds the system prompt (rules + tool list)
     llm.py         Wrapper around the local GGUF model (llama-cpp-python)

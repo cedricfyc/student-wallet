@@ -9,7 +9,6 @@ from StudentWallet.expansions.short_term_memory import ShortTermMemory
 # ============================================================== common memory management
 class MemoryManager:
     """What the graph uses. Combines both memory layers behind simple calls."""
-
     def __init__(
         self,
         store: PostgresEventStore,
@@ -29,7 +28,7 @@ class MemoryManager:
         """Generate a unique string ID"""
         return str(uuid.uuid4())
 
-    def restore_from_long_term(self, user_id: str, limit: int = 5) -> int:
+    def restore_from_long_term(self, user_id: int, limit: int = 5) -> int:
         """Load the last 'limit' messages of the earlier chats. Returns how many."""
         rows = self.store.recent_exchanges(user_id=user_id, limit=limit)
         for row in rows:
@@ -40,5 +39,5 @@ class MemoryManager:
 
     # ------------------------------------------------------------------ logging
     def record_user_query(self, turn_id: str, text: str) -> None:
-        self.store.log_event(session_id=self.session_id, turn_id=turn_id, event_type=EventType.USER_QUERY, payload={"content", text})
+        self.store.log_event(session_id=self.session_id, turn_id=turn_id, event_type=EventType.USER_QUERY, payload={"content": text})
         self.short_term.add("user", text, turn_start=True)
