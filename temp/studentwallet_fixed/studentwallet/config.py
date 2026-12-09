@@ -1,0 +1,178 @@
+"""Application configuration and trusted per-run execution context.
+
+Settings contains process-wide configuration loaded from environment variables.
+Context contains trusted values passed to LangGraph nodes and tools at runtime.
+BudgetPolicy remains a separate object because it owns action-limit semantics.
+"""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from dotenv import load_dotenv
+
+from studentwallet.budget import BudgetPolicy
+
+# Existing shell/container environment variables take precedence over .env.
+load_dotenv()
+
+
+def _env_int(
+    name: str,
+    default: int,
+    *,
+    minimum: int | None = None,
+    allow_negative: bool = False,
+) -> int:
+    """Parse integer environment variable and validate its allowed range."""
+    raw = os.getenv(name)
+    try:
+        value = default if raw is None or raw.strip() == "" else int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer; received {raw!r}") from exc
+
+    if minimum is not None and value < minimum:
+        raise ValueError(f"{name} must be >= {minimum}")
+    if not allow_negative and minimum is None and value < 0:
+        raise ValueError(f"{name} must be >= 0")
+    return value
+
+
+def _env_float(name: str, default: float, *, minimum: float = 0.0) -> float:
+    """Parse floating-point environment variable and reject invalid values."""
+    raw = os.getenv(name)
+    try:
+        value = default if raw is None or raw.strip() == "" else float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a number; received {raw!r}") from exc
+
+    if value < minimum:
+        raise ValueError(f"{name} must be >= {minimum}")
+    return value
+
+
+def _optional_account_id() -> int | None:
+    """Read optional account identifier used by account-scoped finance tools."""
+    raw = os.getenv("ACCOUNT_ID", "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError("ACCOUNT_ID must be an integer") from exc
+    if value <= 0:
+        raise ValueError("ACCOUNT_ID must be a positive integer")
+    return value
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Immutable application settings.
+
+    DATABASE_URL and MODEL_PATH are optional here so tests can use an injected
+    fake model and in-memory persistence. create_agent() validates them when
+    the corresponding real service is requested.
+    """
+
+    student_id: str
+    database_url: str | None = None
+    model_path: str | None = None
+
+    # Financial/account context. Account ID is trusted configuration, never
+    # a model-generated tool argument. Currency is an ISO 4217 code.
+    account_id: int | None = None
+    default_currency: str = "EUR"
+    timezone: str = "UTC"
+
+    # Local GGUF model configuration.
+    chat_format: str | None = None
+    n_ctx: int = 4096
+    n_gpu_layers: int = -1
+    temperature: float = 0.1
+    max_new_tokens: int = 512
+
+    # Agent output and execution limits.
+    tool_result_max_chars: int = 4000
+    turn_budget: int = 30
+    session_budget: int = 300
+    max_steps_per_turn: int = 8
+    max_writes_per_turn: int = 3
+    llm_call_cost: int = 1
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        """Load and validate settings from process environment and .env."""
+        student_id = os.getenv("STUDENT_ID", "").strip()
+        if not student_id:
+            raise ValueError("STUDENT_ID is required")
+
+        database_url = os.getenv("DATABASE_URL", "").strip() or None
+        model_path_raw = os.getenv("MODEL_PATH", "").strip()
+        model_path = (
+            str(Path(model_path_raw).expanduser().resolve())
+            if model_path_raw else None
+        )
+
+        currency = os.getenv("DEFAULT_CURRENCY", "EUR").strip().upper()
+        if not re.fullmatch(r"[A-Z]{3}", currency):
+            raise ValueError("DEFAULT_CURRENCY must be a 3-letter ISO 4217 code")
+
+        timezone_name = os.getenv("TIMEZONE", "UTC").strip()
+        try:
+            ZoneInfo(timezone_name)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError(f"TIMEZONE is not a recognized IANA timezone: {timezone_name}") from exc
+
+        n_gpu_layers_raw = os.getenv("N_GPU_LAYERS", "-1").strip()
+        try:
+            n_gpu_layers = int(n_gpu_layers_raw)
+        except ValueError as exc:
+            raise ValueError("N_GPU_LAYERS must be an integer (-1 means all layers)") from exc
+        if n_gpu_layers < -1:
+            raise ValueError("N_GPU_LAYERS must be -1 or greater")
+
+        return cls(
+            student_id=student_id,
+            database_url=database_url,
+            model_path=model_path,
+            account_id=_optional_account_id(),
+            default_currency=currency,
+            timezone=timezone_name,
+            chat_format=os.getenv("CHAT_FORMAT", "").strip() or None,
+            n_ctx=_env_int("N_CTX", 4096, minimum=256),
+            n_gpu_layers=n_gpu_layers,
+            temperature=_env_float("TEMPERATURE", 0.1),
+            max_new_tokens=_env_int("MAX_NEW_TOKENS", 512, minimum=1),
+            tool_result_max_chars=_env_int("TOOL_RESULT_MAX_CHARS", 4000, minimum=100),
+            turn_budget=_env_int("TURN_BUDGET", 30, minimum=1),
+            session_budget=_env_int("SESSION_BUDGET", 300, minimum=1),
+            max_steps_per_turn=_env_int("MAX_STEPS_PER_TURN", 8, minimum=1),
+            max_writes_per_turn=_env_int("MAX_WRITES_PER_TURN", 3, minimum=0),
+            llm_call_cost=_env_int("LLM_CALL_COST", 1, minimum=0),
+        )
+
+
+@dataclass(frozen=True)
+class Context:
+    """Trusted, immutable context available to graph nodes and tools.
+
+    Keep secrets out of Context: tools should obtain DB access through a
+    controlled repository/service, not by exposing credentials to the model.
+    """
+
+    settings: Settings
+    session_id: str
+    policy: BudgetPolicy
+
+    @property
+    def student_id(self) -> str:
+        """Convenience accessor for the authenticated student scope."""
+        return self.settings.student_id
+
+    @property
+    def account_id(self) -> int | None:
+        """Configured account scope; None means tools must resolve account."""
+        return self.settings.account_id

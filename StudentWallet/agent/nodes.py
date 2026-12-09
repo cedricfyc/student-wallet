@@ -1,133 +1,209 @@
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage, trim_messages
+from langgraph.runtime import Runtime
+from langgraph.prebuilt import ToolNode
+from zoneinfo import ZoneInfo
+from datetime import datetime
 import json
 
-from StudentWallet.agent.state import AgentRuntime, AgentState
-from StudentWallet.expansions.budget import BudgetExceeded, budget_message
-from StudentWallet.tools.xml_parser import parse_tool_calls, strip_thinking
+from studentwallet.memory import ERROR, MODEL_OUTPUT, TOOL_CALL, TOOL_RESULT, LongTermMemory
+from studentwallet.config import Context, Settings
+from studentwallet.budget import BudgetExceeded, tools_used, charge
+from studentwallet.state import AgentState
+from StudentWallet.agent.llm import LlamaCppChatModel
+from studentwallet.prompts import build_system_prompt
+from studentwallet.tools.agent_tool import render_compact
+from studentwallet.xml_parser import parse_tool_calls
+from langgraph.types import interrupt
 
 
-class AgentNodes:
-    """Agent Nodes: share runtime across the application"""
-    def __init__(self, runtime: AgentRuntime) -> None:
-        self.rt = runtime
+class AgentNodes():
+    
+    def __init__(self, memory: LongTermMemory, settings: Settings, tools: list) -> AgentNodes:
 
-    def call_model_node(self, state: AgentState) -> AgentState:
-        rt = self.rt
-        turn_id = state["turn_id"]
+        ini_model = LlamaCppChatModel(settings=settings)
+        self.model = ini_model.load_chat_model()
+        self.counter = ini_model.make_token_counter()
+        self.memory = memory
+        self.settings = settings
+        self.tools = tools
+        self.system_prompt = build_system_prompt(render_compact(tools), settings)
 
-        # 1) Budget gate: if no credits or too many steps -> stop before calling
-        try:
-            cost = rt.budget.charge_llm_call()
-        except BudgetExceeded as error:
-            return {"stop_reason": "budget", "final_response": budget_message(error, state),
-                    "pending_calls": [], "retry": False}
-
-        # 2) Ask the model
-        try:
-            raw = rt.llm.generate(rt.memory.short_term.messages())
-        except Exception as error:
-            return {"stop_reason": "error",
-                    "final_response": f"Sorry, the language model failed: {error}",
-                    "pending_calls": [], "retry": False}
-
-        # 3) Parse. Reasoning (<think>) is removed before anything is stored.
-        cleaned = strip_thinking(raw)
-        parsed = parse_tool_calls(cleaned)
-        rt.memory.record_model_output(turn_id, cleaned, cost)
-
-        if parsed.calls:
-            return {"pending_calls": parsed.calls, "retry": False}
-
-        if parsed.errors:
-            # Malformed tool call: tell the model what was wrong and let it try
-            # again. The step limit in the budget prevents endless retries.
-            rt.memory.add_feedback(
-                "Your tool call could not be read: " + "; ".join(parsed.errors)
-                + ". Use the exact <tool_call> format."
-            )
-            return {"pending_calls": [], "retry": True}
-
-        # 4) Plain text and no tool call: this is the final answer
-        return {"pending_calls": [], "retry": False, "stop_reason": "answered",
-                "final_response": parsed.text or "(The model returned an empty answer.)"}
-
-
-    def run_tools_node(self, state: AgentState) -> AgentState:
-        """Run tools, account for budget and log tool call"""
-        rt = self.rt
-        turn_id = state["turn_id"]
-        tools_used = list(state.get("tools_used", []))
-        # Create update that iteratively gets adjusted to current state
-        update: AgentState = {"pending_calls": []}
-
-        for call in state.get("pending_calls", []):
-            spec = rt.registry.get(call.name)
-
-            # Unknown tool: costs nothing, the model just gets an error back
-            if spec is None:
-                log_tool_into_context(turn_id, call.name, status="error",
-                            payload={"error": f"unknown tool '{call.name}'."
-                                     f"Available tools are: {', '.join(rt.registry.names())}"})
-                continue
-
-            # 1) Budget gate (does not charge yet)
-            try:
-                rt.budget.check_tool(spec.cost, spec.is_write)
-            except BudgetExceeded as error:
-                update["stop_reason"] = "budget"
-                update["final_response"] = budget_message(error, state)
-                break # skip all remaining calls this turn
-
-            # 2) Human confirmation for risky tools. A "no" costs nothing.
-            if spec.requires_confirmation and not rt._confirm(spec, call.arguments):
-                log_tool_into_context(turn_id, spec.name, "cancelled",
-                            {"message": "The user declined this action. Do not retry it."})
-                continue
-
-            # 3) Charge, log the call, execute.
-            rt.budget.charge_tool(spec.name, spec.cost, spec.is_write)
-            rt.memory.record_tool_call(turn_id, spec.name, call.arguments, spec.cost)
-            tools_used.append(spec.name)
-            status, payload = self._execute(spec.name, call.arguments)
-            log_tool_into_context(turn_id, spec.name, status, payload)
-
-        update["tools_used"] = tools_used
-        return update
-
-
-    def _execute(self, name: str, arguments: dict) -> tuple[str, dict]:
-        """Run one tool and convert ANY outcome into a (status, payload) pair.
-
-        Tool problems must never crash the agent; the model gets the error
-        text and can explain it to the student or try again.
+    # ================================ CALL MODEL ================================ #
+    def call_model_node(self, state: AgentState, runtime: Runtime[Context]) -> AgentState:
         """
+        Model node: Processes user queries and has tool calls parsed, else returns errors.
+        """
+        context = runtime.context
+        self._log_new_tool_results(context, state)
+
+        llm_cost = context.budget_policy.llm_cost
         try:
-            result = self.rt.registry.execute(name, arguments, self.rt.tool_defaults())
-            return "ok", {"result": result}
-        except ToolError as error:
-            return "error", {"error": str(error)}
-        except NotImplementedError:
-            return "error", {"error": f"tool '{name}' is not implemented yet"}
-        except Exception as error:  # bug or DB failure inside the tool
-            return "error", {"error": f"{type(error).__name__}: {error}"}
+            entries = self._charge_actions(state, context, [("llm_call", llm_cost, "llm")])
+        except BudgetExceeded as error:
+            return self._stop_for_budget(context, state, error)
+
+        # Remembered facts come from long-term memory
+        facts = self.memory.facts(context.student_id)
+        memory_text = "\n\nRemembered facts:\n- " + "\n- ".join(facts) if facts else ""
+        # Date is computed per call: a resumed thread can live for days.
+        today = datetime.now(ZoneInfo(self.settings.timezone)).strftime("%A %Y-%m-%d")
+        system_message = SystemMessage(f"{self.system_prompt}\n\nToday is {today} ({self.settings.timezone})."
+                                        + memory_text)
+
+        available_tokens = self.settings.n_ctx - self.settings.max_new_tokens - self.counter([system_message])
+        if available_tokens < 128:
+            return {"ledger": entries, "stop_reason": "error", "messages": [AIMessage(
+                "Configured context window is too small for system prompt and response." \
+                " Increase N_CTX or reduce MAX_NEW_TOKENS from config file.")]}
+
+        window = trim_messages(state["messages"], strategy="last", start_on="human",
+                                       max_tokens=available_tokens, token_counter=self.counter)
+
+        if not window:
+                    return {"ledger": entries, "stop_reason": "error", "messages": [AIMessage(
+                        "Your message does not fit in the configured context window. "
+                        "Shorten it or increase N_CTX.")]}
+        try:
+            response = self.model.invoke([system_message,
+                                        *self._model_view(window, self.settings.tool_result_max_chars)])
+        except Exception as exc:
+            # Log error in long term memory
+            self._log(context, state, ERROR, {"where": "model", "type": type(exc).__name__,
+                                            "message": str(exc)}, llm_cost)
+            return {"ledger": entries, "stop_reason": "error", "messages": [AIMessage(
+                "Language model call failed. Check model configuration and application logs.")]}
+
+        content = response.content
+        raw_text = content if isinstance(content, str) else str(content)
+        parsed = parse_tool_calls(raw_text)
+
+        # Parse tool calls accordingly
+        if parsed.calls:
+            self._log(context, state, MODEL_OUTPUT, {"content": parsed.raw, "outcome": "tool_calls"}, llm_cost)
+            return {"ledger": entries, "stop_reason": "tools",
+                    "messages": [AIMessage(content=parsed.raw, tool_calls=parsed.calls)]}
+
+        # In case of errors when parsing tool calls, log as well
+        if parsed.errors:
+            self._log(context, state, MODEL_OUTPUT, {"content": parsed.raw, "outcome": "format_error"}, llm_cost)
+            return {"ledger": entries, "stop_reason": "retry", "messages": [
+                AIMessage(content=parsed.raw),
+                HumanMessage("<tool_response>\nTool-call format error: " + "; ".join(parsed.errors)
+                                + ". Use the documented <function> format.\n</tool_response>"),
+            ]}
+
+        # If no tool calls remain, respond with final answer.
+        self._log(context, state, MODEL_OUTPUT, {"content": raw_text, "outcome": "answer"}, llm_cost)
+        return {"ledger": entries, "stop_reason": "answered",
+                "messages": [AIMessage(parsed.text or "I could not produce a response.")]}
 
 
-    def _reply(self, turn_id: str, name: str, status: str, payload: dict) -> None:
-        """Log a tool outcome and put it into the model's context (truncated)."""
-        text = json.dumps(obj={"status": status, **payload}, default=str, ensure_ascii=False)
-        limit = self.rt.settings.tool_result_max_chars
-        if len(text) > limit:
-            text = text[:limit] + f"... [truncated, {len(text) - limit} more characters]"
-        self.rt.memory.record_tool_result(turn_id, name, status, text)
+    def _model_view(messages, max_tool_chars: int):
+        """Truncate tool output sent to the model (the checkpoint keeps the full text)."""
+        visible = []
+        for message in messages:
+            if isinstance(message, ToolMessage):
+                body = str(message.content)
+                if len(body) > max_tool_chars:
+                    body = body[:max_tool_chars] + f"... [truncated; original length {len(body)}]"
+                visible.append(HumanMessage(
+                    f'<tool_response name="{message.name}">\n{body}\n</tool_response>'
+                ))
+            elif isinstance(message, AIMessage) and message.tool_calls:
+                # The model wrote the XML itself; show it as plain text, not as
+                # structured tool_calls (llama.cpp chat templates may choke on those).
+                visible.append(AIMessage(content=str(message.content)))
+            else:
+                visible.append(message)
+        return visible
+
+    # ================================ GATE ================================ #
+
+    def gate_node(self, state: AgentState, runtime: Runtime[Context]):
+        context = runtime.context
+        calls = state["messages"][-1].tool_calls
+
+        # The whole batch must fit the budget before we ask the user anything.
+        try:
+            self._charge_actions(state, context, self._planned_tool_costs(calls))
+        except BudgetExceeded as exc:
+            return self._stop_for_budget(context, state, exc, calls)
+
+        # NOTE: on resume LangGraph re-runs this node from the top; interrupt()
+        # then returns the saved answers. So keep everything before the
+        # interrupts free of side effects (no logging, no charging).
+
+        by_name = {tool.name: tool for tool in self.tools}
+
+        approved, declined = [], []
+        for call in calls:
+            tool = by_name.get(call["name"])
+            meta = tool.metadata if tool is not None else None
+            # Check if tool requires confirmation
+            if meta and meta.get("confirm", False):
+                allowed = interrupt({"tool": call["name"], "args": call["args"],
+                                                     "kind": meta["kind"], "cost": meta["cost"]})
+                if not allowed:
+                    declined.append(call)
+                    continue
+            approved.append(call)
+
+        # Declined calls cost nothing. Approved ones are charged and logged.
+        entries = self._charge_actions(state, context, self._planned_tool_costs(approved))
+        for call in approved:
+            tool = by_name.get(call["name"])
+            self._log(context, state, TOOL_CALL, {"name": call["name"], "args": call["args"]},
+                tool.metadata["cost"] if tool is not None else 0)
+
+        cancelled = [
+            ToolMessage(json.dumps({"status": "cancelled",
+                                    "message": "User declined this operation. Do not retry it."}),
+                        tool_call_id=call["id"], name=call["name"])
+            for call in declined
+        ]
+        return {"ledger": entries, "approved": approved, "stop_reason": "tools",
+                "messages": cancelled}
 
 
-    def finalise_node(self, state: AgentState) -> AgentState:
-        """Guarantee that `final_response` exists. Budget/error notices are
-        written by the nodes above."""
-        if state.get("final_response"):
-            # Notices that did not come from the model must also enter the
-            # context so the model "remembers" what happened next turn.
-            if state.get("stop_reason") in ("budget", "error"):
-                self.rt.memory.short_term.add("assistant", state["final_response"])
-            return {}
-        return {"final_response": "Sorry, I could not produce an answer.",
-                "stop_reason": "error"}
+    def tool_node(self):
+        return ToolNode(self.tools, handle_tool_errors=True)
+
+        # ================================ INTERNALS ================================ #
+
+    def _charge_actions(self, state, context: Context, actions):
+            return charge(state.get("ledger", []), context.policy,
+                            state["turn_id"], context.session_id, actions)
+    
+    def _planned_tool_costs(self, calls):
+        planned = []
+        for call in calls:
+            tool = self._by_name.get(call["name"])
+            if tool is not None:   # unknown tool names: ToolNode returns an error message
+                planned.append((f"tool:{call['name']}", tool.metadata["cost"], tool.metadata["kind"]))
+        return planned
+
+    def _log(self, context: Context, state, event_type, payload, cost=0):
+        self.memory.log_event(context.session_id, state["turn_id"], event_type, payload, cost)
+
+    def _log_new_tool_results(self, context: Context, state):
+        """Tool messages after the last AI message are new: write them to the audit log."""
+        new = []
+        for message in reversed(state["messages"]):
+            if not isinstance(message, ToolMessage):
+                break
+            new.append(message)
+        for message in reversed(new):
+            self._log(context, state, TOOL_RESULT, {"name": message.name, "content": str(message.content)})
+
+    def _stop_for_budget(self, context: Context, state, exc, skipped=()):
+        message = self._budget_message(exc, tools_used(state.get("ledger", []), state["turn_id"]))
+        skipped_messages = [
+            ToolMessage(json.dumps({"status": "skipped", "reason": "action budget"}),
+                        tool_call_id=call["id"], name=call["name"])
+            for call in skipped
+        ]
+        return {"messages": [*skipped_messages, AIMessage(message)], "stop_reason": "budget"}
+
+    def _budget_message(self, exc: BudgetExceeded, completed: list[str]) -> str:
+        suffix = f" Completed tool calls: {', '.join(completed)}." if completed else ""
+        return f"Action budget reached: {exc}.{suffix} Submit another request to continue."

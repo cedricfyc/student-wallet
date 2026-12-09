@@ -1,0 +1,30 @@
+I am trying to implement a custom implementation of the memory management of my langgraph-based agent. The feature that I want to keep from langgraph is the agent tool with the budget system already partially implemented. Could you go through the following different python scripts and then give me a solution that has both custom implementation of memory management (no langgraph checkpoints, persistent storage, etc.) and tool declaration using the langgraph @tool decorator but with extra metadata. The overall project is a chatbot that allows the modification of a student wallet database for storing expenses. The tools are already implemented, only care about the agent and the sql backend that will store the interactions of the agent and the user, tool calls, llm calls, etc.
+
+I fixed the agent and added the missing modules. Six smoke tests pass against a scripted fake model: tool parsing, approved and declined writes, the budget stop, and a format-error retry. I haven't run it against a real GGUF model or a real Postgres database.
+
+What was broken
+
+Tool calls never ran. xml_parser returned ToolCall dataclasses with .arguments, but graph.py and ToolNode expect dicts with name, args and id. It also had no .raw field, which graph.py reads. I rewrote the parser to return LangChain-style dicts with generated ids.
+The tool metadata key didn't match. agent_tool stored tool_kind, but graph.py and render_compact read kind. Every tool call would have raised a KeyError.
+Bad imports. The code used StudentWallet.… in some places and studentwallet.… in others. ToolKind and default_cost now live in tools/registry.py, which removes the import of the separate enum.py. I also dropped the duplicated tool(...) line.
+config.py used re without importing it.
+Function-call regex. $ doesn't match a missing </function> when several calls follow each other. I changed it to stop at the next <function or the end of the text, and it now handles <function name="x"/>.
+Tool calls in the model's view. graph.py now passes the model its own earlier XML as plain text instead of structured tool calls, so a llama.cpp chat template can't choke on them.
+Other changes. I added a guard for an empty trimmed context window and put today's date in the system prompt. graph.py now uses the event-type constants from memory.py. agent.py reads the ledger safely and closes the database pool on shutdown.
+
+New files
+
+llm.py has load_chat_model and make_token_counter. It uses ChatLlamaCpp and counts tokens with llama.cpp's tokenizer. Tools are not bound through bind_tools: the model is prompted to write the <function> XML.
+prompts.py has build_system_prompt.
+database.py is a small Postgres pool with init_schema, execute, fetch_one and fetch_all.
+tools/__init__.py builds ALL_TOOLS. It finds every function decorated with @agent_tool in the tools/ package, so you only need to decorate your existing tools.
+cli.py is an interactive loop with y/N approval prompts. Run it with python -m studentwallet.cli [--resume] [--no-db].
+__init__.py, requirements.txt, .env.example and tests/test_smoke.py round it out.
+
+What you need to do
+
+Put your existing tool modules in studentwallet/tools/ and decorate each one, for example @agent_tool(ToolKind.WRITE, confirm=True).
+Give each tool a docstring with an Args: section, because parse_docstring=True requires it.
+Declare any hidden values as runtime: ToolRuntime[Context], so account_id and the timezone are never shown to the model.
+If you already have your own llm.py or database.py, keep yours. Just make sure it exports the names listed above.
+Check that ChatLlamaCpp and your llama-cpp-python version accept the chat_format argument.
