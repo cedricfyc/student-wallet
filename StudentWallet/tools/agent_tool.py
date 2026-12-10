@@ -1,32 +1,31 @@
-"""Tool decorator: LangChain's `@tool` + budget metadata.
+"""Tool decorator: LangChain's ``@tool`` + StudentWallet budget/confirmation metadata."""
 
-LangGraph/LangChain already derive everything the old registry did:
-    * description        <- docstring summary
-    * parameter schema   <- signature + type hints (pydantic)
-    * "Args:" texts      <- parse_docstring=True
-    * validation/coercion<- pydantic, done by ToolNode
-    * unknown tool / bad args -> error ToolMessage, done by ToolNode(handle_tool_errors=True)
-    * hidden arguments   <- `runtime: ToolRuntime[Context]` (never shown to the model;
-                            replaces the old `defaults` injection of account_id/timezone)
-
-The only thing added here is the budget metadata (kind, cost, confirmation).
-"""
 from typing import Any, Callable, Optional
-from langchain.tools import tool
 
-from StudentWallet.tools.enum import ToolKind, default_cost
+from langchain_core.tools import tool
+
+from StudentWallet.common.enum import ToolKind, default_cost
 
 
-def agent_tool(tool_kind: ToolKind, *, cost: Optional[int] = None, confirm: bool=False):
-    """`@tool(parse_docstring=True)` + {kind, cost, confirm} stored in `tool.metadata`."""
+def agent_tool(
+    tool_kind: ToolKind | str,
+    *,
+    cost: Optional[int] = None,
+    confirm: bool = False,
+):
+    """Wrap a Python function with ``@tool(parse_docstring=True)`` and budget metadata.
+
+    Stored in ``tool.metadata`` as ``{"kind", "cost", "confirm"}``.
+    """
+    kind = tool_kind if isinstance(tool_kind, ToolKind) else ToolKind(tool_kind)
 
     def decorator(func: Callable[..., Any]):
         t = tool(parse_docstring=True)(func)
-        t = tool(parse_docstring=True)(func)
-        t.description = t.description.split("\n\n")[0].strip()  # first paragraph only
+        # Keep only the first docstring paragraph for compact prompts on small models.
+        t.description = (t.description or "").split("\n\n")[0].strip()
         t.metadata = {
-            "tool_kind": tool_kind.value,
-            "cost": default_cost[tool_kind] if cost is None else cost,
+            "kind": kind.value,
+            "cost": default_cost[kind] if cost is None else cost,
             "confirm": confirm,
         }
         return t
@@ -35,22 +34,41 @@ def agent_tool(tool_kind: ToolKind, *, cost: Optional[int] = None, confirm: bool
 
 
 def render_compact(tools: list) -> str:
-    """Token-efficient tool list for the system prompt (the 1B model needs it)."""
-    lines = []
+    """Render a token-efficient tool list for the system prompt."""
+    if not tools:
+        return "(no tools registered)"
+
+    lines: list[str] = []
     for t in tools:
-        schema = t.tool_call_schema.model_json_schema()      # injected args excluded
+        raw_schema = getattr(t, "tool_call_schema", None)
+        if raw_schema is None:
+            schema: dict[str, Any] = {}
+        elif isinstance(raw_schema, dict):
+            schema = raw_schema
+        else:
+            schema = raw_schema.model_json_schema()  # injected ToolRuntime args excluded
+
         required = set(schema.get("required", []))
         params = ", ".join(
-            f"{n}:{_type(p)}{'' if n in required else '?'}"
-            for n, p in schema.get("properties", {}).items()
+            f"{name}:{_type(prop)}{'' if name in required else '?'}"
+            for name, prop in schema.get("properties", {}).items()
         )
-        m = t.metadata
-        confirm = ", needs user OK" if m["confirm"] else ""
-        lines.append(f"- {t.name}({params}) [{m['kind']}, cost {m['cost']}{confirm}]: {t.description}")
+        meta = t.metadata or {}
+        kind = meta.get("kind", ToolKind.READ.value)
+        cost = meta.get("cost", 0)
+        confirm = ", needs user OK" if meta.get("confirm", False) else ""
+        lines.append(
+            f"- {t.name}({params}) [{kind}, cost {cost}{confirm}]: {t.description}"
+        )
     return "\n".join(lines)
 
 
-def _type(prop: dict) -> str:
+def _type(prop: dict[str, Any]) -> str:
     if "type" in prop:
         return prop["type"]
-    return "/".join(a["type"] for a in prop.get("anyOf", []) if a.get("type") not in (None, "null")) or "any"
+    types = [
+        a["type"]
+        for a in prop.get("anyOf", [])
+        if a.get("type") not in (None, "null")
+    ]
+    return "/".join(types) or "any"

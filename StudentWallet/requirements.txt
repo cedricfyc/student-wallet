@@ -1,0 +1,15 @@
+# Core agent & graph orchestration
+langchain-core>=0.3.0
+langgraph>=0.6.0
+langgraph-checkpoint-postgres>=2.0.0
+
+# PostgreSQL driver & connection pool (psycopg v3)
+psycopg[binary]>=3.2.0
+psycopg-pool>=3.2.0
+
+# Configuration & local GGUF inference
+python-dotenv>=1.0.0
+llama-cpp-python>=0.3.0
+
+# Local web testing GUI
+flask>=3.0.0

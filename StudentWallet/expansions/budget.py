@@ -1,35 +1,18 @@
 """The agent's action budget.
 
 WHY IT EXISTS
-    A 1B model can loop, hallucinate tool calls or spam writes on a financial
-    database. The budget is a hard ceiling enforced in Python BEFORE any model
-    call or tool call runs, so the model cannot talk its way around it.
+    A small local model (e.g. 1B-3B parameters) can loop, hallucinate tool calls,
+    or spam writes against a financial database. The budget is a hard ceiling
+    enforced in Python BEFORE any model call or tool call executes, so the model
+    cannot talk its way around it.
 
-THE IDEA IN ONE PARAGRAPH
-    Every action costs "credits" (model call = 1, read tool = 1, plan tool = 3,
-    write tool = 5 by default). Each spend is appended to a LEDGER: a plain list
-    of dicts stored in the graph state (see AgentState.ledger in graph.py).
-    Because the ledger is part of the state, the Postgres checkpointer saves it
-    for free. There are NO counters to keep in sync: "how much has this turn
-    spent?" is simply a sum over the ledger.
-
-THE FOUR LIMITS (configured in config.py via BudgetPolicy)
+THE FOUR LIMITS (configured in ``common/config.py`` via ``BudgetPolicy``)
     turn_limit           credits per user query
-    session_limit        credits per CLI session
+    session_limit        credits per CLI/agent session
     max_steps_per_turn   model calls per user query (loop guard)
     max_writes_per_turn  write-tool calls per user query
-
-HOW graph.py USES THIS MODULE
-    entries = charge(ledger, policy, turn_id, session_id, [("llm_call", 1, "llm")])
-    -> returns new ledger entries (the node puts them in the state), or raises
-       BudgetExceeded and nothing is charged.
-
-This module imports nothing from the rest of the project, so it is easy to test:
-    charge([], BudgetPolicy(turn_limit=2), "t1", "s1", [("tool:x", 3, "plan")])
-    # -> raises BudgetExceeded("turn", ...)
 """
 
-import enum
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TypedDict
@@ -39,19 +22,21 @@ from StudentWallet.common.enum import ActionType
 
 # ============================================================= data structures
 class BudgetExceeded(Exception):
-    """
-    An action would break a limit.
-    'scope' informs which one it is: "turn", "session", "steps" or "writes".
+    """Raised when an action would exceed a configured budget limit.
+
+    Attributes:
+        scope: Which limit was hit: ``"turn"``, ``"session"``, ``"steps"``, or ``"writes"``.
     """
 
-    def __init__(self, scope: str, message: str):
+    def __init__(self, scope: str, message: str) -> None:
         super().__init__(message)
         self.scope = scope
 
 
 @dataclass(frozen=True)
 class BudgetPolicy:
-    """The static limits (the defaults are overridden by the env vars in config.py)."""
+    """Static credit and step ceilings (defaults are overridden by env vars in ``config.py``)."""
+
     turn_limit: int = 30
     session_limit: int = 300
     max_steps_per_turn: int = 8
@@ -59,29 +44,30 @@ class BudgetPolicy:
     llm_call_cost: int = 1
 
     @classmethod
-    def from_settings(cls, s) -> "BudgetPolicy":
+    def from_settings(cls, settings) -> "BudgetPolicy":
+        """Build a ``BudgetPolicy`` from a validated ``Settings`` instance."""
         return cls(
-            turn_limit=s.turn_budget,
-            session_limit=s.session_budget,
-            max_steps_per_turn=s.max_steps_per_turn,
-            max_writes_per_turn=s.max_writes_per_turn,
-            llm_call_cost=s.llm_call_cost,
+            turn_limit=settings.turn_budget,
+            session_limit=settings.session_budget,
+            max_steps_per_turn=settings.max_steps_per_turn,
+            max_writes_per_turn=settings.max_writes_per_turn,
+            llm_call_cost=settings.llm_call_cost,
         )
 
+
 class LedgerEntry(TypedDict):
-    """One line of spending history. Kept as a dict so the checkpointer can
-    serialize it without any custom code."""
+    """One line of spending history stored as a JSON-serializable dict in ``AgentState``."""
 
     turn: str               # turn id: which user query caused the spend
-    session: str            # session id: which CLI run
+    session: str            # session id: which agent session
     reason: str             # "llm_call" or "tool:<tool name>"
     cost: int               # credits spent
-    action_type: str        # llm / read / plan / write
-    ts: str                 # UTC timestamp (for debugging and audits)
+    action_type: str        # "llm" | "read" | "plan" | "write"
+    ts: str                 # UTC ISO-8601 timestamp (for debugging and audits)
 
 
 class Usage(TypedDict):
-    """What has been spent so far: what `ask()` returns as `reply.budget`."""
+    """Aggregated spend returned to callers via ``Reply.budget``."""
 
     turn: int      # credits spent in this turn
     session: int   # credits spent in this session
@@ -91,40 +77,62 @@ class Usage(TypedDict):
 
 # ================================================================ reading state
 def usage(ledger: list[LedgerEntry], turn_id: str, session_id: str) -> Usage:
-    """Summarise the ledger for one turn / one session."""
-    # The ledger keeps growing across resumed sessions, so only count entries
-    # of the current session; then narrow to the current turn.
+    """Summarise the ledger for one turn and one session."""
     in_session = [entry for entry in ledger if entry["session"] == session_id]
     in_turn = [entry for entry in in_session if entry["turn"] == turn_id]
     return {
         "turn": sum(entry["cost"] for entry in in_turn),
         "session": sum(entry["cost"] for entry in in_session),
-        "steps": sum(entry["action_type"] == ActionType.LLM for entry in in_turn),
-        "writes": sum(entry["action_type"] == ActionType.WRITE for entry in in_turn),
+        "steps": sum(entry["action_type"] == ActionType.LLM.value for entry in in_turn),
+        "writes": sum(entry["action_type"] == ActionType.WRITE.value for entry in in_turn),
+    }
+
+
+def remaining(
+    ledger: list[LedgerEntry],
+    policy: BudgetPolicy,
+    turn_id: str,
+    session_id: str,
+) -> Usage:
+    """Return remaining credits, steps, and writes under ``policy``."""
+    used = usage(ledger, turn_id, session_id)
+    return {
+        "turn": max(0, policy.turn_limit - used["turn"]),
+        "session": max(0, policy.session_limit - used["session"]),
+        "steps": max(0, policy.max_steps_per_turn - used["steps"]),
+        "writes": max(0, policy.max_writes_per_turn - used["writes"]),
     }
 
 
 def tools_used(ledger: list[LedgerEntry], turn_id: str) -> list[str]:
-    """Names of the tools that were charged (= executed) in this turn."""
+    """Names of the tools that were charged (= approved and executed) in this turn."""
     return [
         entry["reason"].removeprefix("tool:")
-        # Go through ledger for entries within the current turn that are tool charges
         for entry in ledger
         if entry["turn"] == turn_id and entry["reason"].startswith("tool:")
     ]
 
-# ================================================================= charging
+
+# ==================================================================== charging
+def _normalize_action_type(action_type: ActionType | str) -> ActionType:
+    """Accept either an ``ActionType`` enum member or its string value."""
+    if isinstance(action_type, ActionType):
+        return action_type
+    return ActionType(action_type)
+
+
 def _check(used: Usage, policy: BudgetPolicy, cost: int, action_type: ActionType) -> None:
-    """Raise BudgetExceeded error if ONE more action of this type/cost is not allowed."""
+    """Raise ``BudgetExceeded`` if ONE more action of this type/cost is not allowed."""
     if action_type == ActionType.LLM and used["steps"] >= policy.max_steps_per_turn:
         raise BudgetExceeded(
-            ""
+            "steps",
+            f"step limit reached ({policy.max_steps_per_turn} model calls for one request)",
         )
     if action_type == ActionType.WRITE and used["writes"] >= policy.max_writes_per_turn:
         raise BudgetExceeded(
-                "writes",
-                f"write limit reached ({policy.max_writes_per_turn} database changes for one request)",
-            )
+            "writes",
+            f"write limit reached ({policy.max_writes_per_turn} database changes for one request)",
+        )
     if used["turn"] + cost > policy.turn_limit:
         raise BudgetExceeded(
             "turn",
@@ -138,50 +146,38 @@ def _check(used: Usage, policy: BudgetPolicy, cost: int, action_type: ActionType
             f"next action costs {cost})",
         )
 
+
 def charge(
     ledger: list[LedgerEntry],
     policy: BudgetPolicy,
     turn_id: str,
     session_id: str,
-    items: list[tuple[str, int, str]],
+    items: list[tuple[str, int, ActionType | str]],
 ) -> list[LedgerEntry]:
-    """
-    Check and price a batch of actions. All-or-nothing.
-    
-    Args:
-        ledger: the spending history so far (state["ledger"]).
-        policy: the limits.
-        turn_id / session_id: who is spending.
-        items: the planned actions as (reason, cost, kind), e.g.
-            [("tool:add_expense", 5, "write"), ("tool:get_balance", 1, "read")]
-
-    Returns:
-        The new ledger entries. The caller adds them to the state; this
-        function itself changes nothing, so a refused batch leaves no trace.
-
-    Raises:
-        BudgetExceeded: if any action in the batch would break a limit.
-    """
+    """Validate and price a batch of actions atomically (all-or-nothing)."""
     used = usage(ledger=ledger, turn_id=turn_id, session_id=session_id)
     entries: list[LedgerEntry] = []
 
-    for reason, cost, action_type in items:
-        # Raise exceptions if any
+    for reason, cost, raw_action_type in items:
+        if cost < 0:
+            raise ValueError(f"Action cost cannot be negative: {reason!r} ({cost})")
+        action_type = _normalize_action_type(raw_action_type)
+
         _check(used=used, policy=policy, cost=cost, action_type=action_type)
 
-        # Later items in the same batch must see the cost of earlier ones
         used["turn"] += cost
         used["session"] += cost
-        used["steps"] += action_type == ActionType.LLM
-        used["writes"] += action_type == ActionType.WRITE
+        used["steps"] += int(action_type == ActionType.LLM)
+        used["writes"] += int(action_type == ActionType.WRITE)
 
-        entries.append({
-                    "turn": turn_id,
-                    "session": session_id,
-                    "reason": reason,
-                    "cost": cost,
-                    "type": action_type.value,
-                    "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                })
+        entries.append(
+            {
+                "turn": turn_id,
+                "session": session_id,
+                "reason": reason,
+                "cost": cost,
+                "action_type": action_type.value,
+                "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+        )
     return entries
-

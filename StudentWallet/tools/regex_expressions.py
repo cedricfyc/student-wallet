@@ -1,32 +1,41 @@
+"""Compiled regular expressions for parsing XML tool calls and reasoning blocks."""
+
 import re
 
 
 class RegexExpressions:
-    """Useful Regex Expressions for different processes e.g. remove thinking clauses, extract data from XML, etc."""
-    # Match function blocks. Closing tag is optional for interrupted generation.
+    """Shared compiled patterns used by ``xml_parser.py``."""
+
+    # Match <function ...>...</function> blocks (closing tag optional on truncation).
     _FUNCTION_RE = re.compile(
-        r'<function\b([^>]*)>(.*?)(?:</function>|$)',
-        re.DOTALL
+        r"<function\b([^>]*)>(.*?)(?:</function>|$)",
+        re.DOTALL,
     )
 
-    # Extract function name from opening tag.
+    # Match self-closing <function name="..." /> blocks.
+    _SELF_CLOSING_FUNCTION_RE = re.compile(
+        r"<function\b([^>]*)/\s*>",
+        re.DOTALL,
+    )
+
+    # Extract function name from the opening tag attributes.
     _NAME_RE = re.compile(
         r'\bname\s*=\s*["\']([^"\']+)["\']'
     )
 
-    # Extract individual parameters.
+    # Extract individual <param name="...">value</param> entries.
     _PARAM_RE = re.compile(
-        r'<param\b([^>]*)>(.*?)</param\s*>',
-        re.DOTALL
+        r"<param\b([^>]*)>(.*?)</param\s*>",
+        re.DOTALL,
     )
 
-    # Extract parameter names.
+    # Extract parameter name from a <param ...> opening tag.
     _PARAM_NAME_RE = re.compile(
         r'\bname\s*=\s*["\']([^"\']+)["\']'
     )
 
-    # Remove reasoning blocks.
+    # Match <think>...</think> reasoning blocks.
     _THINK_RE = re.compile(
-        r'<think>.*?</think>',
-        re.DOTALL
+        r"<think>.*?</think>",
+        re.DOTALL,
     )

@@ -1,130 +1,115 @@
-"""Parse model output into XML function calls.
+"""Parse raw LLM text into LangChain-compatible XML function calls.
 
-Expected format:
+Expected XML format::
 
     <function name="retrieve_todays_expenses">
-        <param name="account_id">1</param>
+        <param name="category">food</param>
     </function>
-
-Supports:
-    - Multiple function calls in one response.
-    - Missing closing </function> tag.
-    - Removal of <think>...</think> blocks.
-    - Scalar conversion: int, float, bool, null.
-    - XML entity decoding.
 """
 
 import html
 import json
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
 from StudentWallet.tools.regex_expressions import RegexExpressions
-
-
-@dataclass
-class ToolCall:
-    """One requested function invocation"""
-    name: str
-    arguments: dict[str, Any] = field(default_factory=dict)
+from StudentWallet.common.enum import ToolCall
 
 
 @dataclass
 class ParseResult:
-    """Result of parsing one model response"""
-    calls: list[ToolCall]
-    text: str
-    errors: list[str]
+    """Result of parsing one model response."""
+
+    calls: list[ToolCall] = field(default_factory=list)
+    text: str = ""
+    errors: list[str] = field(default_factory=list)
+    raw: str = ""
 
 
 def strip_thinking(text: str) -> str:
-    """Remove model reasoning before parsing or displaying output."""
-
-    # Handle generation templates that pre-fill <think>.
+    """Remove model ``<think>...</think>`` reasoning traces before parsing or display."""
     if "</think>" in text:
         text = text.rsplit("</think>", 1)[1]
-
     return RegexExpressions._THINK_RE.sub("", text).strip()
 
 
 def parse_tool_calls(text: str) -> ParseResult:
-    """Extract all XML function calls from model output"""
-    text = strip_thinking(text=text)
+    """Extract all XML ``<function>`` calls from a model reply."""
+    cleaned = strip_thinking(text)
     calls: list[ToolCall] = []
     errors: list[str] = []
 
-    for match in RegexExpressions._FUNCTION_RE.finditer(text=text):
-        body = match.group(2).strip()
+    normalized = RegexExpressions._SELF_CLOSING_FUNCTION_RE.sub(
+        r"<function\1></function>", cleaned
+    )
 
+    for match in RegexExpressions._FUNCTION_RE.finditer(normalized):
+        attributes = match.group(1)
+        body = match.group(2).strip()
         try:
-            calls.append(_parse_function(match.group(1), body))
+            calls.append(_parse_function(attributes, body))
         except ValueError as exc:
-            errors.append(f"{exc}: {body[:120]!r}")
-            
-    # Remove function calls from user-visible response.
-    remaining = RegexExpressions._FUNCTION_RE.sub("", text).strip()
+            errors.append(f"{exc}: {match.group(0)[:120]!r}")
+
+    remaining = RegexExpressions._FUNCTION_RE.sub("", normalized).strip()
+
+    if "<function" in remaining and not calls and not errors:
+        errors.append("Malformed <function> tag (missing closing '>' or invalid syntax)")
 
     return ParseResult(
         calls=calls,
         text=remaining,
         errors=errors,
-        )
+        raw=cleaned,
+    )
 
 
 def _parse_function(attributes: str, body: str) -> ToolCall:
-    """Parse one call block into a function block."""
-
+    """Parse one ``<function>`` block into a LangChain ``ToolCall`` dict."""
     name_match = RegexExpressions._NAME_RE.search(attributes)
-
     if not name_match:
         raise ValueError("Function is missing its name attribute")
 
     name = name_match.group(1).strip()
-
     if not name:
         raise ValueError("Function name is empty")
 
     arguments: dict[str, Any] = {}
-
     for match in RegexExpressions._PARAM_RE.finditer(body):
-        attributes = match.group(1)
+        param_attrs = match.group(1)
         value = match.group(2)
 
-        param_match = RegexExpressions._PARAM_NAME_RE.search(attributes)
-
+        param_match = RegexExpressions._PARAM_NAME_RE.search(param_attrs)
         if not param_match:
             raise ValueError("Parameter is missing its name attribute")
 
         param_name = param_match.group(1).strip()
-
         if not param_name:
             raise ValueError("Parameter name is empty")
 
         arguments[param_name] = _coerce_scalar(value)
 
-    return ToolCall(
-        name=name,
-        arguments=arguments,
-    )
+    leftover = RegexExpressions._PARAM_RE.sub("", body).strip()
+    if "<param" in leftover:
+        raise ValueError("Unclosed or malformed <param> tag inside function call")
+
+    return {
+        "id": f"call_{uuid.uuid4().hex[:12]}",
+        "name": name,
+        "args": arguments,
+        "type": "tool_call",
+    }
 
 
-# ========================= INTERNALS ==========================
 def _coerce_scalar(value: str) -> Any:
-    """
-    Convert XML parameter text into Python scalar types.
-    e.g. str into int, float, etc.
-    """
+    """Convert XML parameter text into Python scalars (int, float, bool, None, JSON)."""
     value = html.unescape(value.strip())
-
-    # Convert JSON-compatible scalars.
     if value in ("true", "false", "null") or (
-        value and value[0] in '[{-0123456789'
+        value and value[0] in "[{-0123456789"
     ):
         try:
             return json.loads(value)
         except json.JSONDecodeError:
             pass
-
-    # Preserve ordinary strings.
     return value
-

@@ -1,58 +1,54 @@
-import enum
-import regex as re
+"""Domain enumerations and default tool-cost mappings for StudentWallet.
+
+All enums inherit from ``(str, Enum)`` so their values serialize cleanly to JSON,
+PostgreSQL text columns, and LangGraph checkpoint payloads without custom encoders.
+"""
+
+from enum import Enum
+from typing import TypedDict, Any
 
 
-# ---- Event types stored in agent_events.event_type
-class EventType(str, enum):
-    USER_QUERY          = "user_query"
-    MODEL_OUTPUT        = "model_output"            # every raw model reply (incl. tool calls)
-    TOOL_CALL           = "tool_call"
-    TOOL_RESULT         = "tool_result"
-    ASSISTANT_RESPONSE  = "assistant_response"      # the final answer shown to the user
-    BUDGET              = "budget"
-    ERROR               = "error"
+class EventType(str, Enum):
+    """Event types persisted in ``agent_events.event_type`` for auditing."""
+
+    USER_QUERY = "user_query"
+    MODEL_OUTPUT = "model_output"            # every raw model reply (incl. tool calls)
+    TOOL_CALL = "tool_call"
+    TOOL_RESULT = "tool_result"
+    ASSISTANT_RESPONSE = "assistant_response"  # the final answer shown to the user
+    BUDGET = "budget"
+    ERROR = "error"
 
 
-class ActionType(str, enum):
-    LLM         = "llm"
-    READ        = "read"            
-    PLAN        = "plan"
-    WRITE       = "write"
+class ActionType(str, Enum):
+    """Categories of budgeted actions tracked in the graph state ledger."""
 
-
-class RegexExpressions:
-    """Useful Regex Expressions for different processes e.g. remove thinking clauses, extract data from XML, etc."""
-    # Match function blocks. Closing tag is optional for interrupted generation.
-    _FUNCTION_RE = re.compile(
-        r'<function\b([^>]*)>(.*?)(?:</function>|$)',
-        re.DOTALL
-    )
-
-    # Extract function name from opening tag.
-    _NAME_RE = re.compile(
-        r'\bname\s*=\s*["\']([^"\']+)["\']'
-    )
-
-    # Extract individual parameters.
-    _PARAM_RE = re.compile(
-        r'<param\b([^>]*)>(.*?)</param\s*>',
-        re.DOTALL
-    )
-
-    # Extract parameter names.
-    _PARAM_NAME_RE = re.compile(
-        r'\bname\s*=\s*["\']([^"\']+)["\']'
-    )
-
-    # Remove reasoning blocks.
-    _THINK_RE = re.compile(
-        r'<think>.*?</think>',
-        re.DOTALL
-    )
-
-class ToolKind(str, enum):
+    LLM = "llm"
     READ = "read"
     PLAN = "plan"
     WRITE = "write"
 
-default_cost = {ToolKind.READ: 1, ToolKind.PLAN: 3, ToolKind.WRITE: 5}
+
+class ToolKind(str, Enum):
+    """Operational risk/cost tier assigned to each decorated agent tool."""
+
+    READ = "read"
+    PLAN = "plan"
+    WRITE = "write"
+
+
+# Default credit cost per tool invocation when @agent_tool(..., cost=None).
+default_cost: dict[ToolKind, int] = {
+    ToolKind.READ: 1,
+    ToolKind.PLAN: 3,
+    ToolKind.WRITE: 5,
+}
+
+
+class ToolCall(TypedDict):
+    """LangChain-compatible tool call dict consumed by ``AIMessage`` and ``ToolNode``."""
+
+    id: str
+    name: str
+    args: dict[str, Any]
+    type: str

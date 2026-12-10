@@ -1,0 +1,79 @@
+"""Interactive CLI for StudentWallet (run with: python -m StudentWallet [--resume])."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from StudentWallet.agent.agent import create_agent
+from StudentWallet.common.config import Settings
+
+
+def cli_confirm(request: dict) -> bool:
+    """Terminal approval prompt for tools decorated with confirm=True."""
+    tool_name = request.get("tool", "unknown")
+    kind = request.get("kind", "write")
+    cost = request.get("cost", 0)
+    args_json = json.dumps(request.get("args", {}), ensure_ascii=False)
+
+    print(f"\n[Confirmation required] Tool: {tool_name} ({kind}, cost {cost})")
+    print(f"  Arguments: {args_json}")
+    try:
+        answer = input("  Approve this operation? [y/N]: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+    return answer in ("y", "yes")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="StudentWallet")
+    parser.add_argument("--resume", action="store_true", help="Resume persistent student thread.")
+    parser.add_argument("--no-init-schema", action="store_true", help="Skip applying db/schema.sql.")
+    args = parser.parse_args(argv)
+
+    try:
+        settings = Settings.from_env()
+    except ValueError as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        return 1
+
+    with create_agent(
+        settings=settings,
+        confirm=cli_confirm,
+        resume=args.resume,
+        init_schema=not args.no_init_schema,
+    ) as agent:
+        print("StudentWallet ready. Type a message, or /facts, /remember <fact>, /quit.\n")
+        while True:
+            try:
+                user_input = input("You> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\nClosing session...")
+                break
+
+            if not user_input:
+                continue
+            if user_input in ("/quit", "/exit"):
+                break
+            if user_input == "/facts":
+                for fact in agent.facts():
+                    print(f"  - {fact}")
+                continue
+            if user_input.startswith("/remember "):
+                fact = user_input[len("/remember "):].strip()
+                if fact:
+                    agent.remember(fact)
+                    print(f"Saved fact: {fact}")
+                continue
+
+            reply = agent.ask(user_input)
+            tools_str = ", ".join(reply.tools_used) if reply.tools_used else "none"
+            print(f"\nAssistant> {reply.text}")
+            print(
+                f"  [status={reply.stop_reason} | tools={tools_str} | "
+                f"turn={reply.budget['turn']}/{agent.policy.turn_limit} | "
+                f"session={reply.budget['session']}/{agent.policy.session_limit}]\n"
+            )
+    return 0
