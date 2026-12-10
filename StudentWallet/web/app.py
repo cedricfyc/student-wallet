@@ -22,70 +22,8 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from StudentWallet.agent.agent import Agent, Reply, create_agent
 from StudentWallet.common.config import Settings
-from StudentWallet.tools import ALL_TOOLS
-from StudentWallet.tools.example_tools import DEMO_TOOLS
-from StudentWallet.tools.memory import InMemoryLongTermMemory, PostgresLongTermMemory
-
-
-class RuleBasedDemoModel:
-    """Zero-dependency fallback model used when ``MODEL_PATH`` is unset and demo
-    mode is enabled, letting you test the full LangGraph + XML tool + human
-    approval + budget flow in the browser without a local GGUF file.
-    """
-
-    def invoke(self, messages) -> AIMessage:
-        last = messages[-1]
-        text = str(last.content)
-
-        if isinstance(last, HumanMessage) and text.startswith("<tool_response"):
-            if '"status": "cancelled"' in text:
-                return AIMessage(
-                    content="Understood — I cancelled that operation and will not retry it."
-                )
-            return AIMessage(content="Here is what I found from your wallet:\n" + text)
-
-        lower = text.lower()
-        spend_match = re.search(
-            r"(?:spent|spend|add|log|record|paid)\s+(\d+(?:\.\d+)?)\s*(?:eur|€|\$|usd)?\s*(?:on|for)?\s*([a-zA-Z0-9_-]+)?",
-            lower,
-        )
-        if spend_match:
-            amount = float(spend_match.group(1))
-            category = spend_match.group(2) or "general"
-            xml = (
-                f'<function name="add_expense">\n'
-                f'  <param name="amount">{amount}</param>\n'
-                f'  <param name="category">{category}</param>\n'
-                f'  <param name="note">{text}</param>\n'
-                f"</function>"
-            )
-            return AIMessage(content=xml)
-
-        if any(k in lower for k in ("balance", "how much money", "left in my wallet")):
-            return AIMessage(content='<function name="get_wallet_balance"></function>')
-
-        if any(k in lower for k in ("expense", "expenses", "spent", "transactions", "history")):
-            return AIMessage(content='<function name="list_recent_expenses"></function>')
-
-        plan_match = re.search(r"(?:budget|plan|forecast)\D*(\d+(?:\.\d+)?)", lower)
-        if plan_match:
-            limit_val = float(plan_match.group(1))
-            xml = (
-                f'<function name="analyze_spending_plan">\n'
-                f'  <param name="monthly_budget">{limit_val}</param>\n'
-                f"</function>"
-            )
-            return AIMessage(content=xml)
-
-        return AIMessage(
-            content=(
-                "Demo mode is active (no local GGUF MODEL_PATH loaded). Try asking:\n"
-                "- 'What is my wallet balance?'\n"
-                "- 'Show my recent expenses'\n"
-                "- 'I spent 12.50 on lunch' (triggers human-in-the-loop confirmation!)\n"
-                "- 'Check my spending against a 100 EUR budget'"
-            )
-        )
+from StudentWallet.tools.tool_collection import ALL_TOOLS
+from StudentWallet.tools.memory import PostgresLongTermMemory
 
 
 @dataclass
@@ -106,10 +44,8 @@ class _TurnSession:
 class WebAgentController:
     """Thread-safe controller owning one ``Agent`` instance and active turn state."""
 
-    def __init__(self, agent: Agent, *, using_demo_model: bool, using_demo_tools: bool) -> None:
+    def __init__(self, agent: Agent) -> None:
         self.agent = agent
-        self.using_demo_model = using_demo_model
-        self.using_demo_tools = using_demo_tools
         self._lock = threading.Lock()
         self._active_turn: Optional[_TurnSession] = None
         self._last_budget: dict[str, int] = {"turn": 0, "session": 0, "steps": 0, "writes": 0}
@@ -203,7 +139,7 @@ class WebAgentController:
 
     def status_snapshot(self) -> dict[str, Any]:
         tools_info = []
-        for t in ALL_TOOLS or DEMO_TOOLS:
+        for t in ALL_TOOLS:
             meta = getattr(t, "metadata", None) or {}
             tools_info.append(
                 {
@@ -217,7 +153,7 @@ class WebAgentController:
 
         events: list[dict[str, Any]] = []
         mem = self.agent.memory
-        if isinstance(mem, (InMemoryLongTermMemory, PostgresLongTermMemory)):
+        if isinstance(mem, (PostgresLongTermMemory)):
             try:
                 events = mem.recent_events(self.agent.session_id, limit=25)
             except Exception:
@@ -231,8 +167,6 @@ class WebAgentController:
             "session_id": self.agent.session_id,
             "thread_id": self.agent.thread_id,
             "database_connected": bool(self.agent.settings.database_url),
-            "using_demo_model": self.using_demo_model,
-            "using_demo_tools": self.using_demo_tools,
             "policy": {
                 "turn_limit": self.agent.policy.turn_limit,
                 "session_limit": self.agent.policy.session_limit,
@@ -252,33 +186,21 @@ def create_app(
     settings: Optional[Settings] = None,
     *,
     agent: Optional[Agent] = None,
-    use_demo_if_unconfigured: bool = True,
     resume: bool = False,
 ) -> Flask:
     """Create and configure the Flask web application."""
     app = Flask(__name__, template_folder="templates")
 
-    using_demo_model = False
-    using_demo_tools = False
-
     if agent is None:
         if settings is None:
             if os.getenv("STUDENT_ID", "").strip():
                 settings = Settings.from_env()
-            elif use_demo_if_unconfigured:
-                settings = Settings(student_id="demo-student")
             else:
                 settings = Settings.from_env()
 
         model = None
-        if not settings.model_path and use_demo_if_unconfigured:
-            model = RuleBasedDemoModel()
-            using_demo_model = True
 
         tools = list(ALL_TOOLS) if ALL_TOOLS else None
-        if not tools and use_demo_if_unconfigured:
-            tools = list(DEMO_TOOLS)
-            using_demo_tools = True
 
         agent = create_agent(
             settings=settings,
@@ -287,11 +209,7 @@ def create_app(
             resume=resume,
         )
 
-    controller = WebAgentController(
-        agent,
-        using_demo_model=using_demo_model,
-        using_demo_tools=using_demo_tools,
-    )
+    controller = WebAgentController(agent)
     app.extensions["wallet_controller"] = controller
 
     @app.get("/")
@@ -341,11 +259,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="Require real MODEL_PATH and registered tools (disable demo fallback).",
+        help="Require real MODEL_PATH and registered tools.",
     )
     args = parser.parse_args(argv)
 
-    app = create_app(use_demo_if_unconfigured=not args.strict, resume=args.resume)
+    app = create_app(resume=args.resume)
     try:
         app.run(host=args.host, port=args.port, debug=False, threaded=True)
     finally:

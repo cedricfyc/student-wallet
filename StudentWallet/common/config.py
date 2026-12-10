@@ -101,6 +101,9 @@ class Settings:
     max_steps_per_turn: int = 8
     max_writes_per_turn: int = 3
     llm_call_cost: int = 1
+    read_tool_cost: int = 1
+    plan_tool_cost: int = 3
+    write_tool_cost: int = 5
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -156,6 +159,9 @@ class Settings:
             max_steps_per_turn=_env_int("MAX_STEPS_PER_TURN", 8, minimum=1),
             max_writes_per_turn=_env_int("MAX_WRITES_PER_TURN", 3, minimum=0),
             llm_call_cost=_env_int("LLM_CALL_COST", 1, minimum=0),
+            read_tool_cost=_env_int("READ_TOOL_COST", 1, minimum=0),
+            plan_tool_cost=_env_int("PLAN_TOOL_COST", 3, minimum=0),
+            write_tool_cost=_env_int("WRITE_TOOL_COST", 5, minimum=0),
         )
 
 

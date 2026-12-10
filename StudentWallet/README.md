@@ -184,10 +184,15 @@ When `DATABASE_URL` is configured, `create_agent(..., init_schema=True)` automat
 | `MAX_STEPS_PER_TURN` | No | `8` | Max LLM calls per user turn (loop guard). |
 | `MAX_WRITES_PER_TURN` | No | `3` | Max `WRITE` tool executions per user turn. |
 | `LLM_CALL_COST` | No | `1` | Credit cost per LLM invocation. |
+| `READ_TOOL_COST` | No | `1` | Credit cost per read tool call. |
+| `PLAN_TOOL_COST` | No | `3` | Credit cost per plan tool call. |
+| `WRITE_TOOL_COST` | No | `5` | Credit cost per write tool call. |
 
 ---
 
 ## Action Budget & Database Tables
+
+The default action values are list below. They can however be set according to the configuration file .env. Custom costs can be attributed to given tools if needed. Use for example: decorator @agent_tool(tool_kind=ToolKind.READ, cost=INT_COST_VALUE) when declaring the tool.
 
 | Action / Tool Kind | Default Cost | Confirmation | Typical Role |
 | :--- | :---: | :---: | :--- |

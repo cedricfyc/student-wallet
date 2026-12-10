@@ -1,0 +1,35 @@
+Exact Line-Level Changes
+
+    common/enum.py
+
+        Delete line 10: from StudentWallet.common.config import Settings
+
+        Replace lines 43–47 (default_cost definition) with:
+
+            ToolKind.READ: 1
+
+            ToolKind.PLAN: 3
+
+            ToolKind.WRITE: 5
+
+    tools/read_tools.py
+
+        Line 10: replace StudentWallet.expansions.bank_facade with StudentWallet.expansions.bank_simulation.
+
+    tools/write_tools.py
+
+        Line 10: replace StudentWallet.expansions.bank_facade with StudentWallet.expansions.bank_simulation.
+
+    web/app.py
+
+        Line 26: replace StudentWallet.tools.memory with StudentWallet.expansions.memory.
+
+    app/__main__.py and app/__init__.py
+
+        Line 1 of app/__main__.py: replace from StudentWallet.cli import main with from StudentWallet.app.cli import main.
+
+        Create an empty app/__init__.py.
+
+    agent/agent.py
+
+        Line 193 (inside the else: branch when settings.database_url is None): replace memory = memory or PostgresLongTermMemory() with a guard that raises ValueError("DATABASE_URL is required when no memory backend is provided") if memory is None.

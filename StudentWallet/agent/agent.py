@@ -198,7 +198,7 @@ def create_agent(
 
         model = load_chat_model(settings)
     if tools is None:
-        from StudentWallet.tools import ALL_TOOLS
+        from StudentWallet.tools.tool_collection import ALL_TOOLS
 
         tools = ALL_TOOLS
 

@@ -7,6 +7,8 @@ PostgreSQL text columns, and LangGraph checkpoint payloads without custom encode
 from enum import Enum
 from typing import TypedDict, Any
 
+from StudentWallet.common.config import Settings
+
 
 class EventType(str, Enum):
     """Event types persisted in ``agent_events.event_type`` for auditing."""
@@ -39,9 +41,9 @@ class ToolKind(str, Enum):
 
 # Default credit cost per tool invocation when @agent_tool(..., cost=None).
 default_cost: dict[ToolKind, int] = {
-    ToolKind.READ: 1,
-    ToolKind.PLAN: 3,
-    ToolKind.WRITE: 5,
+    ToolKind.READ: Settings.read_tool_cost,
+    ToolKind.PLAN: Settings.plan_tool_cost,
+    ToolKind.WRITE: Settings.write_tool_cost,
 }
 
 
