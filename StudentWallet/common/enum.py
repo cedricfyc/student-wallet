@@ -1,5 +1,23 @@
-from enum import Enum
+import enum
 import regex as re
+
+
+# ---- Event types stored in agent_events.event_type
+class EventType(str, enum):
+    USER_QUERY          = "user_query"
+    MODEL_OUTPUT        = "model_output"            # every raw model reply (incl. tool calls)
+    TOOL_CALL           = "tool_call"
+    TOOL_RESULT         = "tool_result"
+    ASSISTANT_RESPONSE  = "assistant_response"      # the final answer shown to the user
+    BUDGET              = "budget"
+    ERROR               = "error"
+
+
+class ActionType(str, enum):
+    LLM         = "llm"
+    READ        = "read"            
+    PLAN        = "plan"
+    WRITE       = "write"
 
 
 class RegexExpressions:
@@ -32,7 +50,7 @@ class RegexExpressions:
         re.DOTALL
     )
 
-class ToolKind(str, Enum):
+class ToolKind(str, enum):
     READ = "read"
     PLAN = "plan"
     WRITE = "write"

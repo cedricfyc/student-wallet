@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TypedDict
 
-from StudentWallet.expansions.enum import ActionType
+from StudentWallet.common.enum import ActionType
 
 
 # ============================================================= data structures
@@ -120,3 +120,68 @@ def _check(used: Usage, policy: BudgetPolicy, cost: int, action_type: ActionType
         raise BudgetExceeded(
             ""
         )
+    if action_type == ActionType.WRITE and used["writes"] >= policy.max_writes_per_turn:
+        raise BudgetExceeded(
+                "writes",
+                f"write limit reached ({policy.max_writes_per_turn} database changes for one request)",
+            )
+    if used["turn"] + cost > policy.turn_limit:
+        raise BudgetExceeded(
+            "turn",
+            f"turn budget exhausted ({used['turn']}/{policy.turn_limit} credits used, "
+            f"next action costs {cost})",
+        )
+    if used["session"] + cost > policy.session_limit:
+        raise BudgetExceeded(
+            "session",
+            f"session budget exhausted ({used['session']}/{policy.session_limit} credits used, "
+            f"next action costs {cost})",
+        )
+
+def charge(
+    ledger: list[LedgerEntry],
+    policy: BudgetPolicy,
+    turn_id: str,
+    session_id: str,
+    items: list[tuple[str, int, str]],
+) -> list[LedgerEntry]:
+    """
+    Check and price a batch of actions. All-or-nothing.
+    
+    Args:
+        ledger: the spending history so far (state["ledger"]).
+        policy: the limits.
+        turn_id / session_id: who is spending.
+        items: the planned actions as (reason, cost, kind), e.g.
+            [("tool:add_expense", 5, "write"), ("tool:get_balance", 1, "read")]
+
+    Returns:
+        The new ledger entries. The caller adds them to the state; this
+        function itself changes nothing, so a refused batch leaves no trace.
+
+    Raises:
+        BudgetExceeded: if any action in the batch would break a limit.
+    """
+    used = usage(ledger=ledger, turn_id=turn_id, session_id=session_id)
+    entries: list[LedgerEntry] = []
+
+    for reason, cost, action_type in items:
+        # Raise exceptions if any
+        _check(used=used, policy=policy, cost=cost, action_type=action_type)
+
+        # Later items in the same batch must see the cost of earlier ones
+        used["turn"] += cost
+        used["session"] += cost
+        used["steps"] += action_type == ActionType.LLM
+        used["writes"] += action_type == ActionType.WRITE
+
+        entries.append({
+                    "turn": turn_id,
+                    "session": session_id,
+                    "reason": reason,
+                    "cost": cost,
+                    "type": action_type.value,
+                    "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                })
+    return entries
+
