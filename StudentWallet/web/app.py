@@ -23,7 +23,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from StudentWallet.agent.agent import Agent, Reply, create_agent
 from StudentWallet.common.config import Settings
 from StudentWallet.tools.tool_collection import ALL_TOOLS
-from StudentWallet.tools.memory import PostgresLongTermMemory
+from StudentWallet.expansions.memory import PostgresLongTermMemory
 
 
 @dataclass

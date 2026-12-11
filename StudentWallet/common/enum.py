@@ -40,6 +40,7 @@ class ToolKind(str, Enum):
 
 
 # Default credit cost per tool invocation when @agent_tool(..., cost=None).
+# Retrieved from .env file through configs script
 default_cost: dict[ToolKind, int] = {
     ToolKind.READ: Settings.read_tool_cost,
     ToolKind.PLAN: Settings.plan_tool_cost,

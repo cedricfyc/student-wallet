@@ -72,14 +72,12 @@ def _optional_account_id() -> int | None:
 class Settings:
     """Immutable application settings.
 
-    ``database_url`` and ``model_path`` are optional here so tests can inject a
-    fake chat model and in-memory persistence. ``create_agent()`` validates them
+    ``create_agent()`` validates them
     when the corresponding real service is requested.
     """
-
     student_id: str
-    database_url: str | None = None
-    model_path: str | None = None
+    database_url: str 
+    model_path: str
 
     # Financial/account context. Account ID is trusted configuration, never
     # a model-generated tool argument. Currency is an ISO 4217 code.
@@ -92,7 +90,7 @@ class Settings:
     n_ctx: int = 4096
     n_gpu_layers: int = -1
     temperature: float = 0.1
-    max_new_tokens: int = 512
+    max_new_tokens: int = 1024
 
     # Agent output truncation and action-budget limits.
     tool_result_max_chars: int = 4000

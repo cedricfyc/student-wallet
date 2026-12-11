@@ -7,7 +7,7 @@ from langgraph.prebuilt import ToolRuntime
 
 from StudentWallet.common.config import Context
 from StudentWallet.common.enum import ToolKind
-from StudentWallet.expansions.bank_facade import SimulatedBank
+from StudentWallet.expansions.bank_simulation import SimulatedBank
 from StudentWallet.expansions.postgresql_database import get_database
 from StudentWallet.tools.agent_tool import agent_tool
 

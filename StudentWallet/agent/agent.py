@@ -189,8 +189,8 @@ def create_agent(
                     db.close()
     else:
         from langgraph.checkpoint.memory import InMemorySaver
-
-        memory = memory or PostgresLongTermMemory()
+        if memory is None:
+            raise ValueError("DATABASE_URL is required when no memory backend is provided")
         checkpointer = checkpointer or InMemorySaver()
 
     if model is None:
