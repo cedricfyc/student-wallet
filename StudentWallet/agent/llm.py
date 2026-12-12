@@ -1,60 +1,105 @@
-"""Local GGUF language-model inference wrapper built on ``llama-cpp-python``."""
+"""Local GGUF language-model inference wrapper built on llama-cpp-python."""
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Any, Callable, Sequence
 
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
-    HumanMessage,
     SystemMessage,
-    ToolMessage,
 )
 
 from StudentWallet.common.config import Settings
 
 
-def _to_chat_messages(messages: Sequence[BaseMessage]) -> list[dict[str, str]]:
-    """Convert LangChain ``BaseMessage`` objects into OpenAI-style chat dicts."""
+def _content_to_text(content: Any) -> str:
+    """Flatten LangChain message content (str or list of content blocks) to text."""
+
+    if isinstance(content, str):
+        return content
+
+    if isinstance(content, list):
+        parts: list[str] = []
+
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("type") == "text":
+                parts.append(str(block.get("text", "")))
+
+        return "".join(parts)
+
+    return str(content)
+
+
+def _strip_reasoning(text: str) -> str:
+    """Drop Qwen-style reasoning, keeping only the final answer."""
+
+    if "</think>" in text:
+        text = text.rsplit("</think>", 1)[1]
+
+    return text.strip()
+
+
+def _to_chat_messages(
+    messages: Sequence[BaseMessage],
+) -> list[dict[str, str]]:
+    """Convert LangChain messages into llama-cpp chat dictionaries."""
+
     converted: list[dict[str, str]] = []
+
     for message in messages:
+        text = _content_to_text(message.content)
+
         if isinstance(message, SystemMessage):
             role = "system"
-        elif isinstance(message, HumanMessage):
-            role = "user"
         elif isinstance(message, AIMessage):
             role = "assistant"
-        elif isinstance(message, ToolMessage):
-            role = "user"
         else:
+            # HumanMessage, ToolMessage and other messages become user input.
             role = "user"
-        converted.append({"role": role, "content": str(message.content)})
+
+        if converted and role == "user" and converted[-1]["role"] == "user":
+            converted[-1]["content"] += "\n\n" + text
+        else:
+            converted.append({
+                "role": role,
+                "content": text,
+            })
+
     return converted
 
 
 class LlamaCppChatModel:
-    """Runs a local GGUF model through ``llama_cpp.Llama`` with an ``invoke()`` method."""
+    """Run a local GGUF model through llama_cpp.Llama."""
 
     def __init__(self, settings: Settings) -> None:
         if not settings.model_path:
             raise ValueError("MODEL_PATH is required to load the local model")
+
         if not Path(settings.model_path).is_file():
             raise FileNotFoundError(
                 f"MODEL_PATH does not point to a file: {settings.model_path}"
             )
 
-        # Lazy import so tests with injected fake models do not require llama-cpp-python.
+        # Lazy import so tests with injected fake models do not require
+        # llama-cpp-python.
         from llama_cpp import Llama
 
         self.settings = settings
-        kwargs: dict = {}
+
+        kwargs: dict[str, Any] = {}
+
+        # Use tokenizer.chat_template embedded in GGUF metadata
+        # when chat_format is not explicitly configured.
         if settings.chat_format:
             kwargs["chat_format"] = settings.chat_format
+            # Disable thinking, too long, not needed for tool calls
+            kwargs["enable_thinking"] = settings.enable_thinking
 
-        # temperature and max_tokens are generation args passed to create_chat_completion(),
-        # NOT Llama.__init__() constructor arguments.
         self.client = Llama(
             model_path=settings.model_path,
             n_ctx=settings.n_ctx,
@@ -62,43 +107,95 @@ class LlamaCppChatModel:
             verbose=False,
             **kwargs,
         )
+
         self.model = self.client
 
-    def invoke(self, messages: Sequence[BaseMessage]) -> AIMessage:
-        """Run chat completion and return the assistant reply as an ``AIMessage``."""
-        result = self.client.create_chat_completion(
-            messages=_to_chat_messages(messages),
-            temperature=self.settings.temperature,
-            max_tokens=self.settings.max_new_tokens,
-        )
-        content = result["choices"][0]["message"].get("content") or ""
-        return AIMessage(content=content)
+        # A single Llama instance is not safe for concurrent generation.
+        self._lock = threading.Lock()
 
-    def load_chat_model(self) -> "LlamaCppChatModel":
+    def invoke(
+        self,
+        messages: Sequence[BaseMessage],
+        config: Any = None,
+        **kwargs: Any,
+    ) -> AIMessage:
+        """Generate assistant response and return it as an AIMessage."""
+
+        with self._lock:
+            result = self.client.create_chat_completion(
+                messages=_to_chat_messages(messages),
+                temperature=self.settings.temperature,
+                max_tokens=self.settings.max_new_tokens,
+                stream=False,
+            )
+
+        # Avoid llama_cpp response TypedDict imports and runtime casts.
+        choices = result.get("choices", [])
+
+        if not choices:
+            raise RuntimeError(
+                f"llama-cpp returned no completion choices: {result!r}"
+            )
+
+        response_message = choices[0].get("message", {})
+        content = response_message.get("content") or ""
+
+        if not isinstance(content, str):
+            content = _content_to_text(content)
+
+        return AIMessage(
+            content=_strip_reasoning(content)
+        )
+
+    def load_chat_model(self) -> LlamaCppChatModel:
         return self
 
-    def make_token_counter(self) -> Callable[[Sequence[BaseMessage]], int]:
+    def make_token_counter(
+        self,
+    ) -> Callable[[Sequence[BaseMessage]], int]:
         return make_token_counter(self)
 
 
 def load_chat_model(settings: Settings) -> LlamaCppChatModel:
-    """Factory used by ``create_agent()`` when no custom model is injected."""
+    """Factory used by create_agent() when no custom model is injected."""
+
     return LlamaCppChatModel(settings=settings)
 
 
-def make_token_counter(model) -> Callable[[Sequence[BaseMessage]], int]:
-    """Return ``counter(messages) -> int`` using the model's tokenizer when available."""
+def make_token_counter(
+    model: Any,
+) -> Callable[[Sequence[BaseMessage]], int]:
+    """Return counter(messages) -> int using model tokenizer when available."""
+
     client = getattr(model, "client", model)
-    tokenise = getattr(client, "tokenize", None)
+
+    raw_tokenize = getattr(client, "tokenize", None)
+
+    tokenize: Callable[..., list[int]] | None = (
+        raw_tokenize if callable(raw_tokenize) else None
+    )
 
     def count_text(text: str) -> int:
-        if callable(tokenise):
-            return len(tokenise(text.encode("utf-8"), add_bos=False, special=True))
-        # Deterministic fallback when running with mock or third-party chat models.
-        return max(1, (len(text) + 3) // 4) if text else 0
+        if not text:
+            return 0
 
-    # Annotation matters: trim_messages inspects it to distinguish list vs message counters.
+        if tokenize is not None:
+            tokens = tokenize(
+                text.encode("utf-8"),
+                add_bos=False,
+                special=True,
+            )
+            return len(tokens)
+
+        # Deterministic fallback for mock and third-party models.
+        return max(1, (len(text) + 3) // 4)
+
+    # trim_messages inspects annotation to distinguish
+    # list counters from message counters.
     def counter(messages: Sequence[BaseMessage]) -> int:
-        return sum(count_text(str(m.content)) + 4 for m in messages)
+        return sum(
+            count_text(_content_to_text(message.content)) + 4
+            for message in messages
+        )
 
     return counter

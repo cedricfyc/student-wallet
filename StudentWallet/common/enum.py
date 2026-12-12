@@ -4,10 +4,18 @@ All enums inherit from ``(str, Enum)`` so their values serialize cleanly to JSON
 PostgreSQL text columns, and LangGraph checkpoint payloads without custom encoders.
 """
 
+import os
 from enum import Enum
-from typing import TypedDict, Any
+from typing import Any, TypedDict
 
-from StudentWallet.common.config import Settings
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+def _env_cost(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    return int(raw) if raw else default
 
 
 class EventType(str, Enum):
@@ -40,11 +48,10 @@ class ToolKind(str, Enum):
 
 
 # Default credit cost per tool invocation when @agent_tool(..., cost=None).
-# Retrieved from .env file through configs script
 default_cost: dict[ToolKind, int] = {
-    ToolKind.READ: Settings.read_tool_cost,
-    ToolKind.PLAN: Settings.plan_tool_cost,
-    ToolKind.WRITE: Settings.write_tool_cost,
+    ToolKind.READ: _env_cost("READ_TOOL_COST", 1),
+    ToolKind.PLAN: _env_cost("PLAN_TOOL_COST", 3),
+    ToolKind.WRITE: _env_cost("WRITE_TOOL_COST", 5),
 }
 
 

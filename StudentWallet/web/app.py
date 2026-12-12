@@ -10,20 +10,17 @@ Run from the parent directory containing ``StudentWallet/``::
 from __future__ import annotations
 
 import argparse
-import os
-import re
 import threading
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from flask import Flask, jsonify, render_template, request
-from langchain_core.messages import AIMessage, HumanMessage
 
 from StudentWallet.agent.agent import Agent, Reply, create_agent
 from StudentWallet.common.config import Settings
-from StudentWallet.tools.tool_collection import ALL_TOOLS
 from StudentWallet.expansions.memory import PostgresLongTermMemory
+from StudentWallet.tools.tool_collection import ALL_TOOLS
 
 
 @dataclass
@@ -69,7 +66,6 @@ class WebAgentController:
             decision = bool(turn.decision)
             turn.interrupt_payload = None
             turn.state = "running"
-            turn.wait_for_ui.clear()
             return decision
 
         def _worker() -> None:
@@ -107,6 +103,7 @@ class WebAgentController:
             if not turn or turn.turn_token != turn_token or turn.state != "interrupt":
                 return {"status": "invalid", "error": "No matching confirmation prompt is pending."}
             turn.decision = bool(approved)
+            turn.wait_for_ui.clear()
             turn.wait_for_user.set()
 
         turn.wait_for_ui.wait(timeout=120)
@@ -153,7 +150,7 @@ class WebAgentController:
 
         events: list[dict[str, Any]] = []
         mem = self.agent.memory
-        if isinstance(mem, (PostgresLongTermMemory)):
+        if isinstance(mem, PostgresLongTermMemory):
             try:
                 events = mem.recent_events(self.agent.session_id, limit=25)
             except Exception:
@@ -192,19 +189,12 @@ def create_app(
     app = Flask(__name__, template_folder="templates")
 
     if agent is None:
-        if settings is None:
-            if os.getenv("STUDENT_ID", "").strip():
-                settings = Settings.from_env()
-            else:
-                settings = Settings.from_env()
-
-        model = None
-
+        settings = settings or Settings.from_env()
         tools = list(ALL_TOOLS) if ALL_TOOLS else None
 
         agent = create_agent(
             settings=settings,
-            model=model,
+            model=None,
             tools=tools,
             resume=resume,
         )

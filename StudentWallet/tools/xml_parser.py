@@ -91,8 +91,19 @@ def _parse_function(attributes: str, body: str) -> ToolCall:
         arguments[param_name] = _coerce_scalar(value)
 
     leftover = RegexExpressions._PARAM_RE.sub("", body).strip()
+
+    # Fallback: accept <arg_name>value</arg_name> if no <param> tags found
+    if not arguments and body:
+        for match in RegexExpressions._FALLBACK_TAG_RE.finditer(body):
+            arguments[match.group(1)] = _coerce_scalar(match.group(2))
+        leftover = RegexExpressions._FALLBACK_TAG_RE.sub("", body).strip()
+
     if "<param" in leftover:
         raise ValueError("Unclosed or malformed <param> tag inside function call")
+    if leftover:
+        raise ValueError(
+            'Unexpected content in <function>; use <param name="...">value</param>'
+        )
 
     return {
         "id": f"call_{uuid.uuid4().hex[:12]}",

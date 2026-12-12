@@ -12,6 +12,11 @@ class RegexExpressions:
         re.DOTALL,
     )
 
+    _FALLBACK_TAG_RE = re.compile(
+        r"<([a-zA-Z_][\w-]*)\s*>(.*?)</\1\s*>",
+        re.DOTALL,
+    )
+
     # Match self-closing <function name="..." /> blocks.
     _SELF_CLOSING_FUNCTION_RE = re.compile(
         r"<function\b([^>]*)/\s*>",

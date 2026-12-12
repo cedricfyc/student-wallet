@@ -20,6 +20,22 @@ from StudentWallet.expansions.budget import BudgetPolicy
 load_dotenv()
 
 
+def _env_bool(name: str, default: bool=False) -> bool:
+    """Parse a boolean environment variable and validate its allowed range."""
+    raw = os.getenv(name)
+    try:
+        if raw.lower() == "true":
+            value = True
+        elif raw.lower() == "false":
+            value = False
+        else:
+            value = default
+    except ValueError as exc:
+        raise ValueError(f"{name} must be True or False; received {raw!r}") from exc
+
+    return value
+
+
 def _env_int(
     name: str,
     default: int,
@@ -76,8 +92,8 @@ class Settings:
     when the corresponding real service is requested.
     """
     student_id: str
-    database_url: str 
-    model_path: str
+    database_url: str | None = None
+    model_path: str | None = None
 
     # Financial/account context. Account ID is trusted configuration, never
     # a model-generated tool argument. Currency is an ISO 4217 code.
@@ -102,6 +118,7 @@ class Settings:
     read_tool_cost: int = 1
     plan_tool_cost: int = 3
     write_tool_cost: int = 5
+    enable_thinking: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -150,7 +167,7 @@ class Settings:
             n_ctx=_env_int("N_CTX", 4096, minimum=256),
             n_gpu_layers=n_gpu_layers,
             temperature=_env_float("TEMPERATURE", 0.1),
-            max_new_tokens=_env_int("MAX_NEW_TOKENS", 512, minimum=1),
+            max_new_tokens=_env_int("MAX_NEW_TOKENS", 1024, minimum=1),
             tool_result_max_chars=_env_int("TOOL_RESULT_MAX_CHARS", 4000, minimum=100),
             turn_budget=_env_int("TURN_BUDGET", 30, minimum=1),
             session_budget=_env_int("SESSION_BUDGET", 300, minimum=1),
@@ -160,6 +177,7 @@ class Settings:
             read_tool_cost=_env_int("READ_TOOL_COST", 1, minimum=0),
             plan_tool_cost=_env_int("PLAN_TOOL_COST", 3, minimum=0),
             write_tool_cost=_env_int("WRITE_TOOL_COST", 5, minimum=0),
+            enable_thinking=_env_bool("ENABLE_THINKING", False),
         )
 
 

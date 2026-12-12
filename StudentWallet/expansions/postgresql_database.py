@@ -1,10 +1,10 @@
 """Minimal PostgreSQL connection-pool helper used by long-term memory and tools."""
 
+from collections.abc import Generator
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
-from collections.abc import Generator
 
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
@@ -45,7 +45,6 @@ class PostgresqlDatabase:
                 conn.execute(sql)
 
     @contextmanager
-    # Generator[YieldType, SendType, ReturnType]
     def transaction(self) -> Generator[Any, None, None]:
         """Yield a pooled connection wrapped in an explicit transaction."""
         with self._pool.connection() as conn:
@@ -54,15 +53,18 @@ class PostgresqlDatabase:
 
     def execute(self, sql: str, params=None) -> None:
         with self._pool.connection() as conn:
-            conn.execute(sql, params)
+            with conn.transaction():
+                conn.execute(sql, params)
 
     def fetch_one(self, sql: str, params=None) -> dict[str, Any] | None:
         with self._pool.connection() as conn:
-            return conn.execute(sql, params).fetchone()
+            with conn.transaction():
+                return conn.execute(sql, params).fetchone()
 
     def fetch_all(self, sql: str, params=None) -> list[dict[str, Any]]:
         with self._pool.connection() as conn:
-            return conn.execute(sql, params).fetchall()
+            with conn.transaction():
+                return conn.execute(sql, params).fetchall()
 
     def close(self) -> None:
         """Close the pool and evict this instance from the module cache."""

@@ -1,0 +1,25 @@
+- tool arguments not showing after updated to correct ones from empty args
+- tool accuracy could be improved
+- more transparency when tool calling
+- checkpoints in postgresql are useless writes
+- give examples of tool calling in system prompt
+- revise the xml parser (gemini neon)
+- formalised category for expenses
+- is bind_tools being used for llm?
+
+{
+  "content": "<function name=\"add_expense\">\n  <amount>0.60</amount>\n  <category>Food</category>\n  <description>Croissant from Lidl</description>\n  <occurred_on>2026-12-12</occurred_on>\n</function>",
+  "outcome": "tool_calls"
+}
+failed
+
+
+{
+  "args": {},
+  "name": "add_expense"
+}
+
+{
+  "name": "add_expense",
+  "content": "Error: ToolInvocationError(\"Error invoking tool 'add_expense' with kwargs {} with error:\\n amount: Field required\\ncategory: Field required\\n Please fix the error and try again.\")\n Please fix your mistakes."
+}

@@ -163,11 +163,15 @@ def create_agent(
     cleanup: Callable[[], None] = lambda: None
 
     if settings.database_url:
+        from StudentWallet.expansions.bank_simulation import SimulatedBank
         from StudentWallet.expansions.postgresql_database import get_database
 
         db = get_database(settings)
         if init_schema:
             db.init_schema(SCHEMA_PATH)
+            bank = SimulatedBank(db)
+            bank.init_schema()
+            bank.seed_demo_data(settings.student_id, settings.default_currency)
         memory = memory or PostgresLongTermMemory(db)
         cleanup = db.close
 
