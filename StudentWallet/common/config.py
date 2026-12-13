@@ -117,6 +117,8 @@ class Settings:
     # write_tool_cost: int = 5
     enable_thinking: bool = False
     verbose: bool = False
+    llm_provider: str = "local"
+    openai_env_file: str = "openai_api.env"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -154,6 +156,11 @@ class Settings:
         if n_gpu_layers < -1:
             raise ValueError("N_GPU_LAYERS must be -1 or greater")
 
+        llm_provider = os.getenv("LLM_PROVIDER", "local").strip().lower()
+        if llm_provider not in ("local", "openai"):
+            raise ValueError("LLM_PROVIDER must be 'local' or 'openai'")
+        openai_env_file = os.getenv("OPENAI_ENV_FILE", "openai_api.env").strip() or "openai_api.env"
+
         return cls(
             student_id=student_id,
             database_url=database_url,
@@ -177,6 +184,8 @@ class Settings:
             # write_tool_cost=_env_int("WRITE_TOOL_COST", 5, minimum=0),
             enable_thinking=_env_bool("ENABLE_THINKING", False),
             verbose=_env_bool("VERBOSE", False),
+            llm_provider=llm_provider,
+            openai_env_file=openai_env_file,
         )
 
 

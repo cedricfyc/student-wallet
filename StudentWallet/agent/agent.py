@@ -221,10 +221,16 @@ def create_agent(
         # Short-term graph state stays in RAM; never checkpoint to Postgres.
     checkpointer = checkpointer or InMemorySaver()
 
+    use_openai = settings.llm_provider == "openai"
     if model is None:
-        from StudentWallet.agent.llm import load_chat_model
+        if use_openai:
+            from StudentWallet.agent.openai_agent.openai_llm import load_openai_chat_model
 
-        model = load_chat_model(settings)
+            model = load_openai_chat_model(settings)
+        else:
+            from StudentWallet.agent.llm import load_chat_model
+
+            model = load_chat_model(settings)
     if tools is None:
         from StudentWallet.tools.tool_collection import ALL_TOOLS
 
@@ -241,5 +247,13 @@ def create_agent(
         },
     )
     thread_id = f"student-{settings.student_id}" if resume else f"session-{session_id}"
-    graph = build_graph(model, tools, settings, memory, checkpointer=checkpointer)
+
+    # Use OpenAI API if set
+    if use_openai:
+        from StudentWallet.agent.openai_agent.openai_graph import build_openai_graph
+
+        graph = build_openai_graph(model, tools, settings, memory, checkpointer=checkpointer)
+    else:
+        graph = build_graph(model, tools, settings, memory, checkpointer=checkpointer)
+
     return Agent(graph, memory, settings, policy, session_id, thread_id, confirm, cleanup)
