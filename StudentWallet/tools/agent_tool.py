@@ -33,8 +33,8 @@ def agent_tool(
     return decorator
 
 
-def render_compact(tools: list) -> str:
-    """Render a token-efficient tool list for the system prompt."""
+def render_compact(tools: list, policy=None) -> str:
+    """Render tool signatures, parameter descriptions, defaults, and resolved costs."""
     if not tools:
         return "(no tools registered)"
 
@@ -46,20 +46,25 @@ def render_compact(tools: list) -> str:
         elif isinstance(raw_schema, dict):
             schema = raw_schema
         else:
-            schema = raw_schema.model_json_schema()  # injected ToolRuntime args excluded
+            schema = raw_schema.model_json_schema()
 
         required = set(schema.get("required", []))
-        params = ", ".join(
-            f"{name}:{_type(prop)}{'' if name in required else '?'}"
-            for name, prop in schema.get("properties", {}).items()
-        )
+        props = schema.get("properties", {})
         meta = t.metadata or {}
         kind = meta.get("kind", ToolKind.READ.value)
         cost = meta.get("cost", 0)
         confirm = ", needs user OK" if meta.get("confirm", False) else ""
-        lines.append(
-            f"- {t.name}({params}) [{kind}, cost {cost}{confirm}]: {t.description}"
+
+        sig = ", ".join(
+            f"{name}:{_type(prop)}{'' if name in required else '?'}"
+            for name, prop in props.items()
         )
+        lines.append(f"- {t.name}({sig}) [{kind}, cost {cost}{confirm}]: {t.description}")
+        for name, prop in props.items():
+            desc = prop.get("description", "").strip()
+            default = f" (default={prop['default']!r})" if "default" in prop else ""
+            if desc or default:
+                lines.append(f"    * {name}: {desc}{default}")
     return "\n".join(lines)
 
 

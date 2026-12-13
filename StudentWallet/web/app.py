@@ -13,6 +13,7 @@ import argparse
 import threading
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 from flask import Flask, jsonify, render_template, request
@@ -21,6 +22,9 @@ from StudentWallet.agent.agent import Agent, Reply, create_agent
 from StudentWallet.common.config import Settings
 from StudentWallet.expansions.memory import PostgresLongTermMemory
 from StudentWallet.tools.tool_collection import ALL_TOOLS
+
+TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+POLL_TIMEOUT_S = 25.0
 
 
 @dataclass
@@ -31,7 +35,7 @@ class _TurnSession:
     user_message: str
     state: str = "running"  # "running" | "interrupt" | "done" | "error"
     interrupt_payload: Optional[dict[str, Any]] = None
-    decision: Optional[bool] = None
+    decision: Any = None
     reply: Optional[Reply] = None
     error: Optional[str] = None
     wait_for_ui: threading.Event = field(default_factory=threading.Event)
@@ -57,15 +61,18 @@ class WebAgentController:
             self._active_turn = turn
             self._history.append({"role": "user", "text": message})
 
-        def _confirm_hook(payload: dict[str, Any]) -> bool:
-            turn.interrupt_payload = payload
-            turn.state = "interrupt"
-            turn.wait_for_user.clear()
-            turn.wait_for_ui.set()
+        def _confirm_hook(payload: dict[str, Any]) -> Any:
+            with self._lock:
+                turn.interrupt_payload = payload
+                turn.state = "interrupt"
+                turn.wait_for_user.clear()
+                turn.wait_for_ui.set()
             turn.wait_for_user.wait()
-            decision = bool(turn.decision)
-            turn.interrupt_payload = None
-            turn.state = "running"
+            with self._lock:
+                decision = turn.decision
+                turn.decision = None
+                turn.interrupt_payload = None
+                turn.state = "running"
             return decision
 
         def _worker() -> None:
@@ -73,66 +80,91 @@ class WebAgentController:
             self.agent.confirm = _confirm_hook
             try:
                 reply = self.agent.ask(message)
-                turn.reply = reply
-                turn.state = "done"
-                self._last_budget = dict(reply.budget)
-                self._history.append(
-                    {
-                        "role": "assistant",
-                        "text": reply.text,
-                        "stop_reason": reply.stop_reason,
-                        "tools_used": reply.tools_used,
-                        "budget": dict(reply.budget),
-                        "turn_id": reply.turn_id,
-                    }
-                )
+                with self._lock:
+                    turn.reply = reply
+                    turn.state = "done"
+                    self._last_budget = dict(reply.budget)
+                    self._history.append(
+                        {
+                            "role": "assistant",
+                            "text": reply.text,
+                            "stop_reason": reply.stop_reason,
+                            "tools_used": reply.tools_used,
+                            "budget": dict(reply.budget),
+                            "turn_id": reply.turn_id,
+                        }
+                    )
             except Exception as exc:
-                turn.error = str(exc)
-                turn.state = "error"
+                with self._lock:
+                    turn.error = str(exc)
+                    turn.state = "error"
             finally:
                 self.agent.confirm = previous_confirm
                 turn.wait_for_ui.set()
 
         threading.Thread(target=_worker, daemon=True).start()
-        turn.wait_for_ui.wait(timeout=120)
+        turn.wait_for_ui.wait(timeout=POLL_TIMEOUT_S)
         return self._serialize_turn(turn)
 
-    def resolve_interrupt(self, turn_token: str, approved: bool) -> dict[str, Any]:
+    def poll_turn(self, turn_token: str, timeout: float = POLL_TIMEOUT_S) -> dict[str, Any]:
+        with self._lock:
+            turn = self._active_turn
+            if not turn or turn.turn_token != turn_token:
+                return {"status": "invalid", "error": "Unknown or expired turn token."}
+            is_running = turn.state == "running"
+
+        if is_running:
+            turn.wait_for_ui.wait(timeout=timeout)
+        return self._serialize_turn(turn)
+
+    def resolve_interrupt(
+        self, turn_token: str, approved: bool, feedback: str = ""
+    ) -> dict[str, Any]:
         with self._lock:
             turn = self._active_turn
             if not turn or turn.turn_token != turn_token or turn.state != "interrupt":
                 return {"status": "invalid", "error": "No matching confirmation prompt is pending."}
-            turn.decision = bool(approved)
+            turn.decision = {
+                "approved": bool(approved),
+                "feedback": feedback.strip(),
+            }
+            turn.state = "running"
             turn.wait_for_ui.clear()
             turn.wait_for_user.set()
 
-        turn.wait_for_ui.wait(timeout=120)
+        turn.wait_for_ui.wait(timeout=POLL_TIMEOUT_S)
         return self._serialize_turn(turn)
 
     def _serialize_turn(self, turn: _TurnSession) -> dict[str, Any]:
-        if turn.state == "interrupt":
+        with self._lock:
+            if turn.state == "running":
+                return {
+                    "status": "running",
+                    "turn_token": turn.turn_token,
+                }
+            if turn.state == "interrupt":
+                return {
+                    "status": "interrupt",
+                    "turn_token": turn.turn_token,
+                    "interrupt": turn.interrupt_payload,
+                }
+            if turn.state == "done" and turn.reply is not None:
+                return {
+                    "status": "done",
+                    "turn_token": turn.turn_token,
+                    "reply": {
+                        "text": turn.reply.text,
+                        "turn_id": turn.reply.turn_id,
+                        "stop_reason": turn.reply.stop_reason,
+                        "budget": dict(turn.reply.budget),
+                        "tools_used": list(turn.reply.tools_used),
+                    },
+                }
             return {
-                "status": "interrupt",
+                "status": "error",
                 "turn_token": turn.turn_token,
-                "interrupt": turn.interrupt_payload,
+                "error": turn.error or "Turn failed unexpectedly.",
             }
-        if turn.state == "done" and turn.reply is not None:
-            return {
-                "status": "done",
-                "turn_token": turn.turn_token,
-                "reply": {
-                    "text": turn.reply.text,
-                    "turn_id": turn.reply.turn_id,
-                    "stop_reason": turn.reply.stop_reason,
-                    "budget": dict(turn.reply.budget),
-                    "tools_used": list(turn.reply.tools_used),
-                },
-            }
-        return {
-            "status": "error",
-            "turn_token": turn.turn_token,
-            "error": turn.error or "Turn failed unexpectedly.",
-        }
 
     def status_snapshot(self) -> dict[str, Any]:
         tools_info = []
@@ -142,7 +174,7 @@ class WebAgentController:
                 {
                     "name": t.name,
                     "kind": meta.get("kind", "read"),
-                    "cost": meta.get("cost", 0),
+                    "cost": meta.get("cost"),
                     "confirm": bool(meta.get("confirm", False)),
                     "description": getattr(t, "description", ""),
                 }
@@ -155,6 +187,23 @@ class WebAgentController:
                 events = mem.recent_events(self.agent.session_id, limit=25)
             except Exception:
                 events = []
+
+        with self._lock:
+            last_budget = dict(self._last_budget)
+            history = list(self._history)
+            active = self._active_turn
+            active_turn = None
+            if active and active.state == "interrupt":
+                active_turn = {
+                    "status": "interrupt",
+                    "turn_token": active.turn_token,
+                    "interrupt": active.interrupt_payload,
+                }
+            elif active and active.state == "running":
+                active_turn = {
+                    "status": "running",
+                    "turn_token": active.turn_token,
+                }
 
         return {
             "student_id": self.agent.settings.student_id,
@@ -171,11 +220,12 @@ class WebAgentController:
                 "max_writes_per_turn": self.agent.policy.max_writes_per_turn,
                 "llm_call_cost": self.agent.policy.llm_call_cost,
             },
-            "budget": self._last_budget,
+            "budget": last_budget,
             "facts": self.agent.facts(limit=15),
             "tools": tools_info,
             "events": events,
-            "history": self._history,
+            "history": history,
+            "active_turn": active_turn,
         }
 
 
@@ -186,7 +236,7 @@ def create_app(
     resume: bool = False,
 ) -> Flask:
     """Create and configure the Flask web application."""
-    app = Flask(__name__, template_folder="templates")
+    app = Flask(__name__, template_folder=str(TEMPLATES_DIR))
 
     if agent is None:
         settings = settings or Settings.from_env()
@@ -220,12 +270,19 @@ def create_app(
         code = 409 if result.get("status") == "busy" else 200
         return jsonify(result), code
 
+    @app.get("/api/turn/<turn_token>")
+    def api_poll_turn(turn_token: str):
+        result = controller.poll_turn(turn_token)
+        code = 404 if result.get("status") == "invalid" else 200
+        return jsonify(result), code
+
     @app.post("/api/confirm")
     def api_confirm():
         data = request.get_json(silent=True) or {}
         turn_token = str(data.get("turn_token", "")).strip()
         approved = bool(data.get("approved", False))
-        result = controller.resolve_interrupt(turn_token, approved)
+        feedback = str(data.get("feedback", "")).strip()
+        result = controller.resolve_interrupt(turn_token, approved, feedback)
         code = 400 if result.get("status") == "invalid" else 200
         return jsonify(result), code
 

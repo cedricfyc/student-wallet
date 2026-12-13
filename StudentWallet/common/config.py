@@ -23,17 +23,14 @@ load_dotenv()
 def _env_bool(name: str, default: bool=False) -> bool:
     """Parse a boolean environment variable and validate its allowed range."""
     raw = os.getenv(name)
-    try:
-        if raw.lower() == "true":
-            value = True
-        elif raw.lower() == "false":
-            value = False
-        else:
-            value = default
-    except ValueError as exc:
-        raise ValueError(f"{name} must be True or False; received {raw!r}") from exc
-
-    return value
+    if raw is None or raw.strip() == "":
+        return default
+    lowered = raw.strip().lower()
+    if lowered in ("true", "1", "yes"):
+        return True
+    if lowered in ("false", "0", "no"):
+        return False
+    raise ValueError(f"{name} must be True or False; received {raw!r}")
 
 
 def _env_int(
@@ -115,10 +112,11 @@ class Settings:
     max_steps_per_turn: int = 8
     max_writes_per_turn: int = 3
     llm_call_cost: int = 1
-    read_tool_cost: int = 1
-    plan_tool_cost: int = 3
-    write_tool_cost: int = 5
+    # read_tool_cost: int = 1
+    # plan_tool_cost: int = 3
+    # write_tool_cost: int = 5
     enable_thinking: bool = False
+    verbose: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -174,10 +172,11 @@ class Settings:
             max_steps_per_turn=_env_int("MAX_STEPS_PER_TURN", 8, minimum=1),
             max_writes_per_turn=_env_int("MAX_WRITES_PER_TURN", 3, minimum=0),
             llm_call_cost=_env_int("LLM_CALL_COST", 1, minimum=0),
-            read_tool_cost=_env_int("READ_TOOL_COST", 1, minimum=0),
-            plan_tool_cost=_env_int("PLAN_TOOL_COST", 3, minimum=0),
-            write_tool_cost=_env_int("WRITE_TOOL_COST", 5, minimum=0),
+            # read_tool_cost=_env_int("READ_TOOL_COST", 1, minimum=0),
+            # plan_tool_cost=_env_int("PLAN_TOOL_COST", 3, minimum=0),
+            # write_tool_cost=_env_int("WRITE_TOOL_COST", 5, minimum=0),
             enable_thinking=_env_bool("ENABLE_THINKING", False),
+            verbose=_env_bool("VERBOSE", False),
         )
 
 

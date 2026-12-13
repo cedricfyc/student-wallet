@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -91,20 +92,18 @@ class LlamaCppChatModel:
 
         self.settings = settings
 
-        kwargs: dict[str, Any] = {}
-
-        # Use tokenizer.chat_template embedded in GGUF metadata
-        # when chat_format is not explicitly configured.
+        kwargs: dict[str, Any] = {
+            "n_batch": 512,
+            "n_threads": max(1, (os.cpu_count() or 4) // 2),
+        }
         if settings.chat_format:
             kwargs["chat_format"] = settings.chat_format
-            # Disable thinking, too long, not needed for tool calls
-            kwargs["enable_thinking"] = settings.enable_thinking
 
         self.client = Llama(
             model_path=settings.model_path,
             n_ctx=settings.n_ctx,
             n_gpu_layers=settings.n_gpu_layers,
-            verbose=False,
+            verbose=settings.verbose,
             **kwargs,
         )
 
@@ -122,12 +121,20 @@ class LlamaCppChatModel:
         """Generate assistant response and return it as an AIMessage."""
 
         with self._lock:
-            result = self.client.create_chat_completion(
-                messages=_to_chat_messages(messages),
-                temperature=self.settings.temperature,
-                max_tokens=self.settings.max_new_tokens,
-                stream=False,
-            )
+            chat_kwargs: dict[str, Any] = {
+                "messages": _to_chat_messages(messages),
+                "temperature": self.settings.temperature,
+                "max_tokens": self.settings.max_new_tokens,
+                "stream": False,
+            }
+            if not self.settings.enable_thinking:
+                chat_kwargs["chat_template_kwargs"] = {"enable_thinking": False}
+            try:
+                result = self.client.create_chat_completion(**chat_kwargs)
+            except TypeError:
+                # Fallback for older llama-cpp-python without chat_template_kwargs
+                chat_kwargs.pop("chat_template_kwargs", None)
+                result = self.client.create_chat_completion(**chat_kwargs)
 
         # Avoid llama_cpp response TypedDict imports and runtime casts.
         choices = result.get("choices", [])

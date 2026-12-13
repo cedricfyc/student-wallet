@@ -48,31 +48,6 @@ class SimulatedBank:
             ).fetchone()
             account_id = int(acct["id"])
 
-            # Sample income entries
-            conn.execute(
-                "INSERT INTO bank_transactions (account_id, tx_type, amount, category, description, occurred_on) "
-                "VALUES "
-                "(%s, 'income', 550.00, 'stipend', 'Monthly student stipend', %s), "
-                "(%s, 'income', 320.00, 'part_time', 'Campus library shift payout', %s), "
-                "(%s, 'expense', 24.50, 'food', 'Weekly groceries', %s), "
-                "(%s, 'expense', 12.00, 'books', 'Used calculus workbook', %s)",
-                (
-                    account_id, today - timedelta(days=9),
-                    account_id, today - timedelta(days=4),
-                    account_id, today - timedelta(days=2),
-                    account_id, today - timedelta(days=1),
-                ),
-            )
-
-            # Sample recurring expenses
-            conn.execute(
-                "INSERT INTO bank_recurring_expenses (account_id, name, amount, category, billing_day, frequency) "
-                "VALUES "
-                "(%s, 'Dorm Rent', 380.00, 'housing', 1, 'monthly'), "
-                "(%s, 'Semester Transit Pass', 29.00, 'transport', 5, 'monthly'), "
-                "(%s, 'Music Streaming', 5.99, 'subscriptions', 15, 'monthly')",
-                (account_id, account_id, account_id),
-            )
             return account_id
 
     # ------------------------------------------------------------ internals

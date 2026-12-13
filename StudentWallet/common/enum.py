@@ -62,3 +62,30 @@ class ToolCall(TypedDict):
     name: str
     args: dict[str, Any]
     type: str
+
+
+EXPENSE_CATEGORIES: tuple[str, ...] = (
+    "housing",
+    "food",
+    "transport",
+    "utilities",
+    "subscriptions",
+    "books",
+    "education",
+    "health",
+    "entertainment",
+    "clothing",
+    "other",
+)
+
+
+def validate_expense_category(category: str) -> str:
+    """Normalize and validate an expense category against EXPENSE_CATEGORIES."""
+    normalized = (category or "").strip().lower()
+    if normalized not in EXPENSE_CATEGORIES:
+        allowed = ", ".join(EXPENSE_CATEGORIES)
+        raise ValueError(
+            f"Invalid expense category {category!r}. "
+            f"You MUST choose one of: {allowed}."
+        )
+    return normalized

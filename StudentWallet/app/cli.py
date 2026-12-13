@@ -10,8 +10,18 @@ from StudentWallet.agent.agent import create_agent
 from StudentWallet.common.config import Settings
 
 
-def cli_confirm(request: dict) -> bool:
-    """Terminal approval prompt for tools decorated with confirm=True."""
+def cli_confirm(request: dict) -> dict:
+    """Terminal approval prompt supporting rejection feedback for tool revision."""
+    if request.get("type") == "tool_error":
+        print(f"\n[Tool error] {request.get('tool', 'unknown')}")
+        print(f"  Details: {json.dumps(request.get('errors', request), ensure_ascii=False)}")
+        try:
+            fb = input("  Optional feedback to help fix call (Enter to auto-retry): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            fb = ""
+        return {"approved": False, "feedback": fb}
+
     tool_name = request.get("tool", "unknown")
     kind = request.get("kind", "write")
     cost = request.get("cost", 0)
@@ -23,8 +33,20 @@ def cli_confirm(request: dict) -> bool:
         answer = input("  Approve this operation? [y/N]: ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         print()
-        return False
-    return answer in ("y", "yes")
+        return {"approved": False, "feedback": ""}
+
+    if answer in ("y", "yes"):
+        return {"approved": True, "feedback": ""}
+
+    try:
+        feedback = input(
+            "  Rejected. Enter feedback to modify the tool call (or press Enter to cancel): "
+        ).strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        feedback = ""
+
+    return {"approved": False, "feedback": feedback}
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -10,6 +10,7 @@ from StudentWallet.common.enum import ToolKind
 from StudentWallet.expansions.bank_simulation import SimulatedBank
 from StudentWallet.expansions.postgresql_database import get_database
 from StudentWallet.tools.agent_tool import agent_tool
+from StudentWallet.common.enum import validate_expense_category
 
 
 def _bank_from_runtime(runtime: ToolRuntime[Context]) -> SimulatedBank:
@@ -30,16 +31,19 @@ def add_expense(
 
     Args:
         amount: Positive expense amount in the account's currency.
-        category: Spending category such as 'food', 'books', 'transport', or 'housing'.
+        category: Must be one of: housing, food, transport, utilities, subscriptions, books, education, health, entertainment, clothing, other.
         description: Optional short note describing the purchase.
         occurred_on: Optional ISO date (YYYY-MM-DD); defaults to today.
     """
+    # Check if category matches specified ones
+    clean_category = validate_expense_category(category)
+
     bank = _bank_from_runtime(runtime)
     result = bank.add_expense(
         student_id=runtime.context.student_id,
         account_id=runtime.context.account_id,
         amount=amount,
-        category=category,
+        category=clean_category,
         description=description,
         occurred_on=occurred_on,
     )
@@ -60,17 +64,20 @@ def add_recurring_expense(
     Args:
         name: Descriptive name of the recurring bill (e.g. 'Gym Membership').
         amount: Positive charge amount per billing cycle.
-        category: Spending category such as 'housing', 'subscriptions', or 'utilities'.
+        category: Must be one of: housing, food, transport, utilities, subscriptions, books, education, health, entertainment, clothing, other.
         billing_day: Day of the month the expense is charged (1 to 31).
         frequency: Billing cadence: 'weekly', 'monthly', or 'yearly' (default 'monthly').
     """
+    # Check if category matches specified ones
+    clean_category = validate_expense_category(category)
+
     bank = _bank_from_runtime(runtime)
     result = bank.add_recurring_expense(
         student_id=runtime.context.student_id,
         account_id=runtime.context.account_id,
         name=name,
         amount=amount,
-        category=category,
+        category=clean_category,
         billing_day=billing_day,
         frequency=frequency,
     )

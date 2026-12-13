@@ -5,10 +5,11 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Any
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
+from langgraph.checkpoint.memory import InMemorySaver
 
 from StudentWallet.agent.graph import build_graph
 from StudentWallet.common.config import Context, Settings
@@ -18,8 +19,8 @@ from StudentWallet.expansions.memory import PostgresLongTermMemory
 
 SCHEMA_PATH = Path(__file__).resolve().parent.parent / "db" / "schema.sql"
 
-# Receives {"tool", "args", "kind", "cost"}; returns True to allow the tool.
-ConfirmFn = Callable[[dict], bool]
+# Receives {"type", "tool", "args", "kind", "cost"}; returns bool or {"approved": bool, "feedback": str}.
+ConfirmFn = Callable[[dict[str, Any]], bool | dict[str, Any]]
 
 
 @dataclass
@@ -80,9 +81,9 @@ class Agent:
             )
 
             while result.get("__interrupt__"):
-                allowed = bool(self.confirm(result["__interrupt__"][0].value))
+                decision = self.confirm(result["__interrupt__"][0].value)
                 result = self.graph.invoke(
-                    Command(resume=allowed), config=config, context=context
+                    Command(resume=decision), config=config, context=context
                 )
 
             last = result["messages"][-1]
@@ -162,6 +163,8 @@ def create_agent(
     policy = BudgetPolicy.from_settings(settings)
     cleanup: Callable[[], None] = lambda: None
 
+    # Long-term graph state, saving checkpoint to Postgres database
+    """
     if settings.database_url:
         from StudentWallet.expansions.bank_simulation import SimulatedBank
         from StudentWallet.expansions.postgresql_database import get_database
@@ -196,6 +199,27 @@ def create_agent(
         if memory is None:
             raise ValueError("DATABASE_URL is required when no memory backend is provided")
         checkpointer = checkpointer or InMemorySaver()
+    """
+
+    # Short-term graph state, no saving checkpoint to Postgres database
+    if settings.database_url:
+        from StudentWallet.expansions.bank_simulation import SimulatedBank
+        from StudentWallet.expansions.postgresql_database import get_database
+
+        db = get_database(settings)
+        if init_schema:
+            db.init_schema(SCHEMA_PATH)
+            bank = SimulatedBank(db)
+            bank.init_schema()
+            bank.seed_demo_data(settings.student_id, settings.default_currency)
+        memory = memory or PostgresLongTermMemory(db)
+        cleanup = db.close
+    else:
+        if memory is None:
+            raise ValueError("DATABASE_URL is required when no memory backend is provided")
+
+        # Short-term graph state stays in RAM; never checkpoint to Postgres.
+    checkpointer = checkpointer or InMemorySaver()
 
     if model is None:
         from StudentWallet.agent.llm import load_chat_model
