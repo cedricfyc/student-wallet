@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 from typing import Optional
+import re
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from langgraph.prebuilt import ToolRuntime
 
@@ -23,7 +25,7 @@ def retrieve_account_balance(
     timezone: Optional[str] = None,
     runtime: ToolRuntime[Context] = None,
 ) -> str:
-    """Retrieve current bank ledger balance and available balance for the student's account.
+    """Retrieve the current tracked balance and currency for the student's account.
 
     Args:
         as_of: Optional ISO date or timestamp (YYYY-MM-DD) for historical balance; defaults to now.
@@ -255,3 +257,39 @@ def retrieve_transaction_details(
         transaction_id=transaction_id,
     )
     return json.dumps(attach_monetary_metadata(result, runtime=runtime, timezone=tz))
+
+
+@agent_tool(ToolKind.READ)
+def retrieve_financial_snapshot(
+    period: Optional[str] = None,
+    timezone: Optional[str] = None,
+    runtime: ToolRuntime[Context] = None,
+) -> str:
+    """Retrieve an overview of current balance, monthly cash flow, recurring baseline, and remaining daily allowance.
+
+    Args:
+        period: Optional month in 'YYYY-MM' format; defaults to current month.
+        timezone: Optional IANA timezone (defaults to configured Europe/Berlin).
+    """
+
+    tz_name = (timezone or runtime.context.settings.timezone or "Europe/Berlin").strip()
+    try:
+        ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError as exc:
+        raise ValueError(f"Unrecognized IANA timezone: {tz_name!r}") from exc
+
+    clean_period = None
+    if period is not None:
+        clean_period = period.strip()
+        _PERIOD_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+        if not _PERIOD_RE.fullmatch(clean_period):
+            raise ValueError(f"period must be YYYY-MM, got {period!r}.")
+
+    bank = bank_from_runtime(runtime)
+    result = bank.get_financial_snapshot(
+        student_id=runtime.context.student_id,
+        account_id=runtime.context.account_id,
+        period=clean_period,
+        timezone=tz_name,
+    )
+    return json.dumps(result)

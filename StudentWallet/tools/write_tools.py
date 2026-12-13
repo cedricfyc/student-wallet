@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import re
+from datetime import date
 from typing import Optional
 
 from langgraph.prebuilt import ToolRuntime
@@ -311,5 +313,200 @@ def create_savings_goal(
         currency=clean_currency,
         initial_amount=initial_amount,
         timezone=tz,
+    )
+    return json.dumps(result)
+
+
+def _validate_iso_date(value: Optional[str], field_name: str) -> Optional[str]:
+    if value is None:
+        return None
+    try:
+        return date.fromisoformat(value.strip()).isoformat()
+    except ValueError as exc:
+        raise ValueError(f"{field_name} must be YYYY-MM-DD, got {value!r}.") from exc
+
+
+def _validate_currency(currency: Optional[str], runtime: ToolRuntime[Context]) -> str:
+    clean = (currency or runtime.context.settings.default_currency).strip().upper()
+    if not re.fullmatch(r"[A-Z]{3}", clean):
+        raise ValueError(f"Invalid ISO-4217 currency code: {currency!r}.")
+    return clean
+
+
+@agent_tool(ToolKind.WRITE, confirm=True)
+def add_income(
+    amount: float,
+    category: str,
+    currency: Optional[str] = None,
+    description: str = "",
+    occurred_on: Optional[str] = None,
+    runtime: ToolRuntime[Context] = None,
+) -> str:
+    """Record a manual income entry and add it to the tracked account balance without initiating any bank transfer.
+
+    Args:
+        amount: Positive income amount.
+        category: Income category label (e.g. 'salary', 'minijob', 'bafoeg', 'scholarship', 'family_support', 'freelance', 'refund', 'other').
+        currency: Optional ISO-4217 currency code (defaults to account currency EUR).
+        description: Optional short note describing the income source.
+        occurred_on: Optional ISO date (YYYY-MM-DD); defaults to today.
+    """
+    if amount <= 0:
+        raise ValueError("Income amount must be greater than 0.")
+    clean_currency = _validate_currency(currency, runtime)
+    clean_date = _validate_iso_date(occurred_on, "occurred_on")
+    tz_name = runtime.context.settings.timezone or "Europe/Berlin"
+
+    bank = bank_from_runtime(runtime)
+    result = bank.add_income(
+        student_id=runtime.context.student_id,
+        account_id=runtime.context.account_id,
+        amount=amount,
+        category=category,
+        currency=clean_currency,
+        description=description,
+        occurred_on=clean_date,
+        timezone=tz_name,
+    )
+    return json.dumps(result)
+
+
+@agent_tool(ToolKind.WRITE, confirm=True)
+def modify_income(
+    transaction_id: int,
+    amount: Optional[float] = None,
+    category: Optional[str] = None,
+    description: Optional[str] = None,
+    occurred_on: Optional[str] = None,
+    runtime: ToolRuntime[Context] = None,
+) -> str:
+    """Correct fields of an existing income entry and adjust the tracked account balance by the difference.
+
+    Args:
+        transaction_id: Numeric ID of the income transaction to modify.
+        amount: Optional corrected positive income amount.
+        category: Optional corrected income category label.
+        description: Optional corrected short description.
+        occurred_on: Optional corrected ISO date (YYYY-MM-DD).
+    """
+    clean_date = _validate_iso_date(occurred_on, "occurred_on")
+    bank = bank_from_runtime(runtime)
+    result = bank.modify_income(
+        student_id=runtime.context.student_id,
+        account_id=runtime.context.account_id,
+        transaction_id=transaction_id,
+        amount=amount,
+        category=category,
+        description=description,
+        occurred_on=clean_date,
+    )
+    return json.dumps(result)
+
+
+@agent_tool(ToolKind.WRITE, confirm=True)
+def remove_income(
+    transaction_id: int,
+    reason: str = "",
+    runtime: ToolRuntime[Context] = None,
+) -> str:
+    """Soft-delete (void) an incorrect income entry and subtract it from the tracked account balance.
+
+    Args:
+        transaction_id: Numeric ID of the income transaction to void.
+        reason: Optional short reason for voiding the entry.
+    """
+    bank = bank_from_runtime(runtime)
+    result = bank.remove_income(
+        student_id=runtime.context.student_id,
+        account_id=runtime.context.account_id,
+        transaction_id=transaction_id,
+        reason=reason,
+    )
+    return json.dumps(result)
+
+
+@agent_tool(ToolKind.WRITE, confirm=True)
+def add_recurring_income(
+    name: str,
+    amount: float,
+    category: str,
+    pay_day: int,
+    frequency: str = "monthly",
+    runtime: ToolRuntime[Context] = None,
+) -> str:
+    """Add a recurring income source such as Minijob pay, BAföG, scholarship, or family support.
+
+    Args:
+        name: Descriptive name of the recurring income (e.g. 'Minijob', 'BAföG').
+        amount: Positive deposit amount per cycle.
+        category: Income category label (e.g. 'minijob', 'bafoeg', 'scholarship', 'family_support', 'salary').
+        pay_day: Expected day of the month paid (1 to 31).
+        frequency: Cadence: 'weekly', 'monthly', or 'yearly' (default 'monthly').
+    """
+    bank = bank_from_runtime(runtime)
+    result = bank.add_recurring_income(
+        student_id=runtime.context.student_id,
+        account_id=runtime.context.account_id,
+        name=name,
+        amount=amount,
+        category=category,
+        pay_day=pay_day,
+        frequency=frequency,
+    )
+    return json.dumps(result)
+
+
+@agent_tool(ToolKind.WRITE, confirm=True)
+def modify_recurring_income(
+    recurring_id: int,
+    name: Optional[str] = None,
+    amount: Optional[float] = None,
+    category: Optional[str] = None,
+    pay_day: Optional[int] = None,
+    frequency: Optional[str] = None,
+    runtime: ToolRuntime[Context] = None,
+) -> str:
+    """Update name, amount, category, pay day, or frequency of a recurring income item with audit logging.
+
+    Args:
+        recurring_id: Numeric ID of the recurring income item to modify.
+        name: Optional updated name.
+        amount: Optional updated positive amount.
+        category: Optional updated income category label.
+        pay_day: Optional updated expected pay day (1 to 31).
+        frequency: Optional updated cadence: 'weekly', 'monthly', or 'yearly'.
+    """
+    bank = bank_from_runtime(runtime)
+    result = bank.modify_recurring_income(
+        student_id=runtime.context.student_id,
+        account_id=runtime.context.account_id,
+        recurring_id=recurring_id,
+        name=name,
+        amount=amount,
+        category=category,
+        pay_day=pay_day,
+        frequency=frequency,
+    )
+    return json.dumps(result)
+
+
+@agent_tool(ToolKind.WRITE, confirm=True)
+def remove_recurring_income(
+    recurring_id: Optional[int] = None,
+    name: Optional[str] = None,
+    runtime: ToolRuntime[Context] = None,
+) -> str:
+    """Stop tracking an active recurring income item while preserving historical records.
+
+    Args:
+        recurring_id: Optional numeric ID of the recurring income item.
+        name: Optional exact name (case-insensitive) if ID is unknown.
+    """
+    bank = bank_from_runtime(runtime)
+    result = bank.remove_recurring_income(
+        student_id=runtime.context.student_id,
+        account_id=runtime.context.account_id,
+        recurring_id=recurring_id,
+        name=name,
     )
     return json.dumps(result)

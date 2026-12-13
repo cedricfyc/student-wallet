@@ -65,22 +65,32 @@ class SimulatedBank:
         """Create/migrate bank tables idempotently."""
         self._db.init_schema(path)
 
-    def seed_demo_data(self, student_id: str, currency: str = "EUR") -> int:
-        """Insert a starter student account if none exists."""
+
+    def init_account(
+            self,
+            student_id: str,
+            *,
+            account_name: str = "Student Checking",
+            currency: str = "EUR",
+            initial_balance: float = 0.0,
+    ) -> dict[str, Any]:
+        """Return student's primary account, creating one if none exists."""
         existing = self._db.fetch_one(
-            "SELECT id FROM bank_accounts WHERE student_id = %s ORDER BY id ASC LIMIT 1",
+            "SELECT id, student_id, account_name, currency, balance, created_at "
+            "FROM bank_accounts WHERE student_id = %s ORDER BY id ASC LIMIT 1",
             (student_id,),
         )
         if existing:
-            return int(existing["id"])
+            return existing
 
         with self._db.transaction() as conn:
             acct = conn.execute(
                 "INSERT INTO bank_accounts (student_id, account_name, currency, balance) "
-                "VALUES (%s, %s, %s, %s) RETURNING id",
-                (student_id, "Student Checking", currency.upper(), 645.50),
+                "VALUES (%s, %s, %s, %s) "
+                "RETURNING id, student_id, account_name, currency, balance",
+                (student_id, account_name.strip(), currency.strip().upper(), round(float(initial_balance), 2)),
             ).fetchone()
-            return int(acct["id"])
+            return acct
 
     # ------------------------------------------------------------ internals
     def _resolve_account(
@@ -92,46 +102,14 @@ class SimulatedBank:
                 "FROM bank_accounts WHERE id = %s AND student_id = %s",
                 (account_id, student_id),
             )
-        else:
-            row = self._db.fetch_one(
-                "SELECT id, student_id, account_name, currency, balance "
-                "FROM bank_accounts WHERE student_id = %s ORDER BY id ASC LIMIT 1",
-                (student_id,),
-            )
+            if row is None:
+                raise ValueError(
+                    f"No bank account found for student_id={student_id!r} and account_id={account_id}"
+                )
+            return row
 
-        if row is None:
-            raise ValueError(
-                f"No bank account found for student_id={student_id!r}"
-                + (f" and account_id={account_id}" if account_id is not None else "")
-            )
-        return row
+        return self.init_account(student_id)
 
-    def _audit(
-        self,
-        conn: Any,
-        *,
-        account_id: int,
-        entity_type: str,
-        entity_id: int,
-        action: str,
-        old_values: Optional[dict[str, Any]] = None,
-        new_values: Optional[dict[str, Any]] = None,
-        note: str = "",
-    ) -> None:
-        conn.execute(
-            "INSERT INTO bank_audit_events "
-            "(account_id, entity_type, entity_id, action, old_values, new_values, note) "
-            "VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb, %s)",
-            (
-                account_id,
-                entity_type,
-                entity_id,
-                action,
-                json.dumps(old_values) if old_values is not None else None,
-                json.dumps(new_values) if new_values is not None else None,
-                note.strip(),
-            ),
-        )
 
     def _manual_expenses_total(
         self, account_id: int, *, up_to: Optional[date] = None
@@ -166,38 +144,33 @@ class SimulatedBank:
     ) -> dict[str, Any]:
         acct = self._resolve_account(student_id, account_id)
         acct_id = int(acct["id"])
-        ledger_balance = float(acct["balance"])
-        today = _today_in_tz(timezone)
+        current_balance = round(float(acct["balance"]), 2)
+        tz = ZoneInfo(timezone)
+        today = datetime.now(tz).date()
 
         if as_of:
             as_of_date = date.fromisoformat(as_of[:10])
-            # Rewind bank-ledger movements occurring after `as_of_date`.
+            # Rewind all active transactions (bank + manual) occurring after as_of_date.
             delta_row = self._db.fetch_one(
                 "SELECT "
                 "  COALESCE(SUM(CASE WHEN tx_type = 'income' THEN amount ELSE 0 END), 0) AS inc_after, "
                 "  COALESCE(SUM(CASE WHEN tx_type = 'expense' THEN amount ELSE 0 END), 0) AS exp_after "
                 "FROM bank_transactions "
-                "WHERE account_id = %s AND record_source = 'bank' "
-                "  AND deleted_at IS NULL AND occurred_on > %s",
+                "WHERE account_id = %s AND deleted_at IS NULL AND occurred_on > %s",
                 (acct_id, as_of_date),
             )
             inc_after = float(delta_row["inc_after"]) if delta_row else 0.0
             exp_after = float(delta_row["exp_after"]) if delta_row else 0.0
-            current_balance = round(ledger_balance - inc_after + exp_after, 2)
-            manual_pending = self._manual_expenses_total(acct_id, up_to=as_of_date)
+            balance = round(current_balance - inc_after + exp_after, 2)
             effective_as_of = as_of
         else:
-            current_balance = round(ledger_balance, 2)
-            manual_pending = self._manual_expenses_total(acct_id)
-            effective_as_of = datetime.now(ZoneInfo(timezone)).isoformat()
+            balance = current_balance
+            effective_as_of = datetime.now(tz).isoformat()
 
-        available_balance = round(current_balance - manual_pending, 2)
         return {
             "account_id": acct_id,
             "account_name": acct["account_name"],
-            "current_balance": current_balance,
-            "available_balance": available_balance,
-            "unsettled_manual_expenses": manual_pending,
+            "balance": balance,
             "currency": acct["currency"].strip(),
             "period": {"as_of": effective_as_of, "local_date": today.isoformat()},
         }
@@ -609,6 +582,615 @@ class SimulatedBank:
             if prev_total > 0
             else None,
             "by_category": diff_rows,
+        }
+
+
+    # ------------------------------------------------------------ internals
+    def _audit(
+            self,
+            conn: Any,
+            *,
+            account_id: int,
+            entity_type: str,
+            entity_id: int,
+            action: str,
+            old_values: Optional[dict[str, Any]] = None,
+            new_values: Optional[dict[str, Any]] = None,
+            note: str = "",
+    ) -> None:
+        conn.execute(
+            "INSERT INTO bank_audit_events "
+            "(account_id, entity_type, entity_id, action, old_values, new_values, note) "
+            "VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb, %s)",
+            (
+                account_id,
+                entity_type,
+                entity_id,
+                action,
+                json.dumps(old_values) if old_values is not None else None,
+                json.dumps(new_values) if new_values is not None else None,
+                note.strip(),
+            ),
+        )
+
+    def _manual_net_delta(self, account_id: int) -> float:
+        """Net effect of active manual records (manual income minus manual expenses)."""
+        row = self._db.fetch_one(
+            "SELECT COALESCE(SUM(CASE WHEN tx_type = 'income' THEN amount ELSE -amount END), 0) AS net "
+            "FROM bank_transactions "
+            "WHERE account_id = %s AND record_source = 'manual' AND deleted_at IS NULL",
+            (account_id,),
+        )
+        return round(float(row["net"]), 2) if row else 0.0
+
+    @staticmethod
+    def _monthly_equivalent(amount: float, frequency: str) -> float:
+        if frequency == "monthly":
+            return amount
+        if frequency == "weekly":
+            return amount * 52.0 / 12.0
+        if frequency == "yearly":
+            return amount / 12.0
+        return 0.0
+
+    @staticmethod
+    def _remaining_scheduled_in_month(
+            items: list[dict[str, Any]],
+            day_key: str,
+            ref_date: date,
+            month_end: date,
+    ) -> float:
+        total = 0.0
+        for item in items:
+            freq = item["frequency"]
+            amt = float(item["amount"])
+            if freq == "monthly":
+                due_day = min(int(item[day_key]), month_end.day)
+                due_date = date(month_end.year, month_end.month, due_day)
+                if ref_date < due_date <= month_end:
+                    total += amt
+            elif freq == "weekly":
+                weeks_left = max(0, (month_end - ref_date).days // 7)
+                total += amt * weeks_left
+        return round(total, 2)
+
+    @staticmethod
+    def _serialize_income_tx(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "tx_type": row["tx_type"],
+            "amount": round(float(row["amount"]), 2),
+            "currency": row["currency"].strip(),
+            "category": row["category"],
+            "description": row["description"],
+            "date": row["occurred_on"].isoformat(),
+            "record_source": row["record_source"],
+            "voided": row["deleted_at"] is not None,
+        }
+
+    # -------------------------------------------------------- snapshot read
+    def get_financial_snapshot(
+        self,
+        student_id: str,
+        account_id: Optional[int] = None,
+        *,
+        period: Optional[str] = None,
+        timezone: str = "Europe/Berlin",
+    ) -> dict[str, Any]:
+        acct = self._resolve_account(student_id, account_id)
+        acct_id = int(acct["id"])
+        currency = acct["currency"].strip()
+
+        tz = ZoneInfo(timezone)
+        now = datetime.now(tz)
+        today = now.date()
+        target_period = period or today.strftime("%Y-%m")
+        year_s, month_s = target_period.split("-")
+        year, month = int(year_s), int(month_s)
+        month_start = date(year, month, 1)
+        month_end = date(year, month, calendar.monthrange(year, month)[1])
+
+        balance = round(float(acct["balance"]), 2)
+
+        totals = self._db.fetch_one(
+            "SELECT "
+            "  COALESCE(SUM(CASE WHEN tx_type = 'income' THEN amount ELSE 0 END), 0) AS income_total, "
+            "  COUNT(*) FILTER (WHERE tx_type = 'income') AS income_count, "
+            "  COALESCE(SUM(CASE WHEN tx_type = 'expense' THEN amount ELSE 0 END), 0) AS expense_total, "
+            "  COUNT(*) FILTER (WHERE tx_type = 'expense') AS expense_count "
+            "FROM bank_transactions "
+            "WHERE account_id = %s AND deleted_at IS NULL "
+            "  AND occurred_on BETWEEN %s AND %s",
+            (acct_id, month_start, month_end),
+        )
+        income_mtd = round(float(totals["income_total"]), 2)
+        expenses_mtd = round(float(totals["expense_total"]), 2)
+        net_cash_flow_mtd = round(income_mtd - expenses_mtd, 2)
+
+        top_cat_rows = self._db.fetch_all(
+            "SELECT category, COALESCE(SUM(amount), 0) AS total "
+            "FROM bank_transactions "
+            "WHERE account_id = %s AND tx_type = 'expense' AND deleted_at IS NULL "
+            "  AND occurred_on BETWEEN %s AND %s "
+            "GROUP BY category ORDER BY total DESC LIMIT 5",
+            (acct_id, month_start, month_end),
+        )
+        top_expense_categories = [
+            {"category": r["category"], "total": round(float(r["total"]), 2)}
+            for r in top_cat_rows
+        ]
+
+        rec_inc_rows = self._db.fetch_all(
+            "SELECT id, name, amount, category, pay_day, frequency "
+            "FROM bank_recurring_income "
+            "WHERE account_id = %s AND active = TRUE",
+            (acct_id,),
+        )
+        rec_exp_rows = self._db.fetch_all(
+            "SELECT id, name, amount, category, billing_day, frequency "
+            "FROM bank_recurring_expenses "
+            "WHERE account_id = %s AND active = TRUE",
+            (acct_id,),
+        )
+
+        rec_income_monthly = round(
+            sum(self._monthly_equivalent(float(r["amount"]), r["frequency"]) for r in rec_inc_rows),
+            2,
+        )
+        rec_expense_monthly = round(
+            sum(self._monthly_equivalent(float(r["amount"]), r["frequency"]) for r in rec_exp_rows),
+            2,
+        )
+
+        ref_date = min(max(today, month_start), month_end)
+        days_remaining = max(0, (month_end - ref_date).days + 1) if today <= month_end else 0
+        upcoming_rec_income = (
+            self._remaining_scheduled_in_month(rec_inc_rows, "pay_day", ref_date, month_end)
+            if days_remaining > 0
+            else 0.0
+        )
+        upcoming_rec_expenses = (
+            self._remaining_scheduled_in_month(rec_exp_rows, "billing_day", ref_date, month_end)
+            if days_remaining > 0
+            else 0.0
+        )
+        projected_discretionary = round(
+            balance + upcoming_rec_income - upcoming_rec_expenses, 2
+        )
+        safe_daily_allowance = (
+            round(max(0.0, projected_discretionary) / days_remaining, 2)
+            if days_remaining > 0
+            else None
+        )
+
+        return {
+            "account_id": acct_id,
+            "account_name": acct["account_name"],
+            "currency": currency,
+            "timezone": timezone,
+            "source_timestamp": now.isoformat(),
+            "period": {
+                "month": target_period,
+                "from": month_start.isoformat(),
+                "to": month_end.isoformat(),
+            },
+            "balance": balance,
+            "period_cash_flow": {
+                "income_total": income_mtd,
+                "income_count": int(totals["income_count"]),
+                "expense_total": expenses_mtd,
+                "expense_count": int(totals["expense_count"]),
+                "net_cash_flow": net_cash_flow_mtd,
+            },
+            "recurring_baseline": {
+                "active_income_count": len(rec_inc_rows),
+                "monthly_recurring_income": rec_income_monthly,
+                "active_expense_count": len(rec_exp_rows),
+                "monthly_recurring_expenses": rec_expense_monthly,
+                "net_recurring_monthly": round(rec_income_monthly - rec_expense_monthly, 2),
+            },
+            "month_outlook": {
+                "days_remaining_in_period": days_remaining,
+                "upcoming_recurring_income": upcoming_rec_income,
+                "upcoming_recurring_expenses": upcoming_rec_expenses,
+                "projected_discretionary_pool": projected_discretionary,
+                "estimated_daily_allowance": safe_daily_allowance,
+            },
+            "top_expense_categories": top_expense_categories,
+        }
+
+    # -------------------------------------------------------- income writes
+    def add_income(
+        self,
+        student_id: str,
+        account_id: Optional[int],
+        *,
+        amount: float,
+        category: str,
+        currency: Optional[str] = None,
+        description: str = "",
+        occurred_on: Optional[str] = None,
+        timezone: str = "Europe/Berlin",
+    ) -> dict[str, Any]:
+        if amount <= 0:
+            raise ValueError("Income amount must be greater than 0.")
+        clean_cat = (category or "").strip().lower()
+        if not clean_cat:
+            raise ValueError("Income category must not be empty.")
+
+        tx_date = (
+            date.fromisoformat(occurred_on)
+            if occurred_on
+            else datetime.now(ZoneInfo(timezone)).date()
+        )
+        acct = self._resolve_account(student_id, account_id)
+        acct_currency = acct["currency"].strip()
+        tx_currency = (currency or acct_currency).strip().upper()
+        if tx_currency != acct_currency:
+            raise ValueError(
+                f"Currency mismatch: account uses {acct_currency}, got {tx_currency}."
+            )
+
+        clean_amount = round(float(amount), 2)
+        with self._db.transaction() as conn:
+            tx = conn.execute(
+                "INSERT INTO bank_transactions "
+                "(account_id, tx_type, amount, currency, category, description, occurred_on, record_source) "
+                "VALUES (%s, 'income', %s, %s, %s, %s, %s, 'manual') "
+                "RETURNING id, tx_type, amount, currency, category, description, "
+                "          occurred_on, record_source, deleted_at",
+                (
+                    acct["id"],
+                    clean_amount,
+                    tx_currency,
+                    clean_cat,
+                    description.strip(),
+                    tx_date,
+                ),
+            ).fetchone()
+            updated_acct = conn.execute(
+                "UPDATE bank_accounts SET balance = balance + %s WHERE id = %s RETURNING balance",
+                (clean_amount, acct["id"]),
+            ).fetchone()
+            serialized = self._serialize_income_tx(tx)
+            self._audit(
+                conn,
+                account_id=int(acct["id"]),
+                entity_type="transaction",
+                entity_id=serialized["id"],
+                action="add_manual_income",
+                new_values=serialized,
+            )
+
+        return {
+            "status": "recorded_manual_income",
+            "payment_initiated": False,
+            "transaction": serialized,
+            "new_balance": round(float(updated_acct["balance"]), 2),
+            "currency": acct_currency,
+        }
+
+    def modify_income(
+        self,
+        student_id: str,
+        account_id: Optional[int],
+        *,
+        transaction_id: int,
+        amount: Optional[float] = None,
+        category: Optional[str] = None,
+        description: Optional[str] = None,
+        occurred_on: Optional[str] = None,
+    ) -> dict[str, Any]:
+        if all(v is None for v in (amount, category, description, occurred_on)):
+            raise ValueError("Provide at least one field to modify.")
+        if amount is not None and amount <= 0:
+            raise ValueError("Income amount must be greater than 0.")
+        if category is not None and not category.strip():
+            raise ValueError("Income category must not be empty.")
+
+        acct = self._resolve_account(student_id, account_id)
+        with self._db.transaction() as conn:
+            existing = conn.execute(
+                "SELECT id, tx_type, amount, currency, category, description, "
+                "       occurred_on, record_source, deleted_at "
+                "FROM bank_transactions "
+                "WHERE id = %s AND account_id = %s AND tx_type = 'income' AND deleted_at IS NULL",
+                (transaction_id, acct["id"]),
+            ).fetchone()
+            if existing is None:
+                return {
+                    "status": "not_found",
+                    "message": f"No active income entry found with id={transaction_id}.",
+                }
+
+            old_data = self._serialize_income_tx(existing)
+            old_amount = round(float(existing["amount"]), 2)
+            new_amount = round(float(amount), 2) if amount is not None else old_amount
+            delta = round(new_amount - old_amount, 2)
+            new_cat = category.strip().lower() if category is not None else existing["category"]
+            new_desc = description.strip() if description is not None else existing["description"]
+            new_date = date.fromisoformat(occurred_on) if occurred_on is not None else existing["occurred_on"]
+
+            updated = conn.execute(
+                "UPDATE bank_transactions "
+                "SET amount = %s, category = %s, description = %s, occurred_on = %s "
+                "WHERE id = %s AND account_id = %s "
+                "RETURNING id, tx_type, amount, currency, category, description, "
+                "          occurred_on, record_source, deleted_at",
+                (new_amount, new_cat, new_desc, new_date, transaction_id, acct["id"]),
+            ).fetchone()
+            updated_acct = conn.execute(
+                "UPDATE bank_accounts SET balance = balance + %s WHERE id = %s RETURNING balance",
+                (delta, acct["id"]),
+            ).fetchone()
+            new_data = self._serialize_income_tx(updated)
+            self._audit(
+                conn,
+                account_id=int(acct["id"]),
+                entity_type="transaction",
+                entity_id=transaction_id,
+                action="modify_income",
+                old_values=old_data,
+                new_values=new_data,
+            )
+
+        return {
+            "status": "modified",
+            "old_transaction": old_data,
+            "transaction": new_data,
+            "new_balance": round(float(updated_acct["balance"]), 2),
+            "currency": acct["currency"].strip(),
+        }
+
+    def remove_income(
+        self,
+        student_id: str,
+        account_id: Optional[int],
+        *,
+        transaction_id: int,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        acct = self._resolve_account(student_id, account_id)
+        with self._db.transaction() as conn:
+            existing = conn.execute(
+                "SELECT id, tx_type, amount, currency, category, description, "
+                "       occurred_on, record_source, deleted_at "
+                "FROM bank_transactions "
+                "WHERE id = %s AND account_id = %s AND tx_type = 'income' AND deleted_at IS NULL",
+                (transaction_id, acct["id"]),
+            ).fetchone()
+            if existing is None:
+                return {
+                    "status": "not_found",
+                    "message": f"No active income entry found with id={transaction_id}.",
+                }
+
+            old_data = self._serialize_income_tx(existing)
+            old_amount = round(float(existing["amount"]), 2)
+            conn.execute(
+                "UPDATE bank_transactions SET deleted_at = now(), void_reason = %s "
+                "WHERE id = %s AND account_id = %s",
+                (reason.strip(), transaction_id, acct["id"]),
+            )
+            updated_acct = conn.execute(
+                "UPDATE bank_accounts SET balance = balance - %s WHERE id = %s RETURNING balance",
+                (old_amount, acct["id"]),
+            ).fetchone()
+            self._audit(
+                conn,
+                account_id=int(acct["id"]),
+                entity_type="transaction",
+                entity_id=transaction_id,
+                action="soft_delete_income",
+                old_values=old_data,
+                new_values={"voided": True, "reason": reason.strip()},
+                note=reason,
+            )
+
+        return {
+            "status": "voided",
+            "soft_deleted": True,
+            "transaction": old_data,
+            "new_balance": round(float(updated_acct["balance"]), 2),
+            "reason": reason.strip(),
+            "currency": acct["currency"].strip(),
+        }
+
+    def add_recurring_income(
+            self,
+            student_id: str,
+            account_id: Optional[int],
+            *,
+            name: str,
+            amount: float,
+            category: str,
+            pay_day: int,
+            frequency: str = "monthly",
+    ) -> dict[str, Any]:
+        if amount <= 0:
+            raise ValueError("Recurring income amount must be greater than 0.")
+        if not 1 <= pay_day <= 31:
+            raise ValueError("pay_day must be between 1 and 31.")
+        clean_cat = (category or "").strip().lower()
+        if not clean_cat:
+            raise ValueError("Income category must not be empty.")
+        freq = frequency.strip().lower()
+        if freq not in ("weekly", "monthly", "yearly"):
+            raise ValueError("frequency must be 'weekly', 'monthly', or 'yearly'.")
+
+        acct = self._resolve_account(student_id, account_id)
+        with self._db.transaction() as conn:
+            row = conn.execute(
+                "INSERT INTO bank_recurring_income "
+                "(account_id, name, amount, category, pay_day, frequency) "
+                "VALUES (%s, %s, %s, %s, %s, %s) "
+                "RETURNING id, name, amount, category, pay_day, frequency, active",
+                (acct["id"], name.strip(), round(float(amount), 2), clean_cat, pay_day, freq),
+            ).fetchone()
+            item = {
+                "id": int(row["id"]),
+                "name": row["name"],
+                "amount": round(float(row["amount"]), 2),
+                "category": row["category"],
+                "pay_day": int(row["pay_day"]),
+                "frequency": row["frequency"],
+                "active": bool(row["active"]),
+            }
+            self._audit(
+                conn,
+                account_id=int(acct["id"]),
+                entity_type="recurring_income",
+                entity_id=item["id"],
+                action="add_recurring_income",
+                new_values=item,
+            )
+
+        return {
+            "status": "created",
+            "recurring_income": item,
+            "currency": acct["currency"].strip(),
+        }
+
+    def modify_recurring_income(
+            self,
+            student_id: str,
+            account_id: Optional[int],
+            *,
+            recurring_id: int,
+            name: Optional[str] = None,
+            amount: Optional[float] = None,
+            category: Optional[str] = None,
+            pay_day: Optional[int] = None,
+            frequency: Optional[str] = None,
+    ) -> dict[str, Any]:
+        if all(v is None for v in (name, amount, category, pay_day, frequency)):
+            raise ValueError("Provide at least one field to modify.")
+        if amount is not None and amount <= 0:
+            raise ValueError("Recurring income amount must be greater than 0.")
+        if pay_day is not None and not 1 <= pay_day <= 31:
+            raise ValueError("pay_day must be between 1 and 31.")
+        if category is not None and not category.strip():
+            raise ValueError("Income category must not be empty.")
+        clean_freq = None
+        if frequency is not None:
+            clean_freq = frequency.strip().lower()
+            if clean_freq not in ("weekly", "monthly", "yearly"):
+                raise ValueError("frequency must be 'weekly', 'monthly', or 'yearly'.")
+
+        acct = self._resolve_account(student_id, account_id)
+        with self._db.transaction() as conn:
+            existing = conn.execute(
+                "SELECT id, name, amount, category, pay_day, frequency, active "
+                "FROM bank_recurring_income "
+                "WHERE id = %s AND account_id = %s AND active = TRUE",
+                (recurring_id, acct["id"]),
+            ).fetchone()
+            if existing is None:
+                return {
+                    "status": "not_found",
+                    "message": f"No active recurring income found with id={recurring_id}.",
+                }
+
+            old_item = {
+                "id": int(existing["id"]),
+                "name": existing["name"],
+                "amount": round(float(existing["amount"]), 2),
+                "category": existing["category"],
+                "pay_day": int(existing["pay_day"]),
+                "frequency": existing["frequency"],
+            }
+            new_name = name.strip() if name is not None else existing["name"]
+            new_amount = round(float(amount), 2) if amount is not None else float(existing["amount"])
+            new_cat = category.strip().lower() if category is not None else existing["category"]
+            new_day = pay_day if pay_day is not None else int(existing["pay_day"])
+            new_freq = clean_freq if clean_freq is not None else existing["frequency"]
+
+            row = conn.execute(
+                "UPDATE bank_recurring_income "
+                "SET name = %s, amount = %s, category = %s, pay_day = %s, frequency = %s, updated_at = now() "
+                "WHERE id = %s AND account_id = %s "
+                "RETURNING id, name, amount, category, pay_day, frequency",
+                (new_name, new_amount, new_cat, new_day, new_freq, recurring_id, acct["id"]),
+            ).fetchone()
+            new_item = {
+                "id": int(row["id"]),
+                "name": row["name"],
+                "amount": round(float(row["amount"]), 2),
+                "category": row["category"],
+                "pay_day": int(row["pay_day"]),
+                "frequency": row["frequency"],
+            }
+            self._audit(
+                conn,
+                account_id=int(acct["id"]),
+                entity_type="recurring_income",
+                entity_id=recurring_id,
+                action="modify_recurring_income",
+                old_values=old_item,
+                new_values=new_item,
+            )
+
+        return {
+            "status": "modified",
+            "old_recurring_income": old_item,
+            "recurring_income": new_item,
+            "currency": acct["currency"].strip(),
+        }
+
+    def remove_recurring_income(
+            self,
+            student_id: str,
+            account_id: Optional[int],
+            *,
+            recurring_id: Optional[int] = None,
+            name: Optional[str] = None,
+    ) -> dict[str, Any]:
+        if recurring_id is None and not (name and name.strip()):
+            raise ValueError("Provide either recurring_id or name to remove recurring income.")
+
+        acct = self._resolve_account(student_id, account_id)
+        with self._db.transaction() as conn:
+            if recurring_id is not None:
+                row = conn.execute(
+                    "UPDATE bank_recurring_income SET active = FALSE, updated_at = now() "
+                    "WHERE id = %s AND account_id = %s AND active = TRUE "
+                    "RETURNING id, name, amount, category",
+                    (recurring_id, acct["id"]),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "UPDATE bank_recurring_income SET active = FALSE, updated_at = now() "
+                    "WHERE account_id = %s AND active = TRUE AND LOWER(name) = LOWER(%s) "
+                    "RETURNING id, name, amount, category",
+                    (acct["id"], name.strip()),
+                ).fetchone()
+
+            if row is None:
+                return {
+                    "status": "not_found",
+                    "message": "No active recurring income matched the provided ID or name.",
+                }
+            removed = {
+                "id": int(row["id"]),
+                "name": row["name"],
+                "amount": round(float(row["amount"]), 2),
+                "category": row["category"],
+            }
+            self._audit(
+                conn,
+                account_id=int(acct["id"]),
+                entity_type="recurring_income",
+                entity_id=removed["id"],
+                action="deactivate_recurring_income",
+                old_values=removed,
+                new_values={"active": False},
+            )
+
+        return {
+            "status": "removed",
+            "history_preserved": True,
+            "removed": removed,
+            "currency": acct["currency"].strip(),
         }
 
     # ----------------------------------------------------------------- writes

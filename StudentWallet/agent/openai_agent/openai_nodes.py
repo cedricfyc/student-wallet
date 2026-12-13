@@ -56,6 +56,11 @@ class OpenAIAgentNodes(AgentNodes):
             on_event=on_event,
         )
         self.openai_model: OpenAIChatModel = model
+
+
+        # Tools are bound to model: works on OpenAI format tool calls
+        # XML format tool calls by Qwen, etc. need
+        # custom implementation in xml_parser.py
         self.bound_model = model.bind_tools(self.tools)
         self.counter = model.make_token_counter()
         self.system_prompt = build_openai_system_prompt(settings)

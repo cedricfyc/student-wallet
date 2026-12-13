@@ -108,6 +108,24 @@ CREATE INDEX IF NOT EXISTS idx_bank_savings_goals_account_status
     ON bank_savings_goals (account_id, status);
 
 
+CREATE TABLE IF NOT EXISTS bank_recurring_income (
+    id          BIGSERIAL      PRIMARY KEY,
+    account_id  BIGINT         NOT NULL REFERENCES bank_accounts (id) ON DELETE CASCADE,
+    name        TEXT           NOT NULL,
+    amount      NUMERIC(12, 2) NOT NULL CHECK (amount > 0),
+    category    TEXT           NOT NULL,
+    pay_day     SMALLINT       NOT NULL CHECK (pay_day BETWEEN 1 AND 31),
+    frequency   TEXT           NOT NULL DEFAULT 'monthly'
+                               CHECK (frequency IN ('weekly', 'monthly', 'yearly')),
+    active      BOOLEAN        NOT NULL DEFAULT TRUE,
+    created_at  TIMESTAMPTZ    NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ    NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_bank_recurring_income_account_active
+    ON bank_recurring_income (account_id, active);
+
+
 CREATE TABLE IF NOT EXISTS bank_audit_events (
     id          BIGSERIAL   PRIMARY KEY,
     account_id  BIGINT      NOT NULL REFERENCES bank_accounts (id) ON DELETE CASCADE,
@@ -122,3 +140,4 @@ CREATE TABLE IF NOT EXISTS bank_audit_events (
 
 CREATE INDEX IF NOT EXISTS idx_bank_audit_events_account_entity
     ON bank_audit_events (account_id, entity_type, entity_id, created_at DESC);
+

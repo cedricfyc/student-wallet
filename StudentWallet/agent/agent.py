@@ -207,11 +207,15 @@ def create_agent(
         from StudentWallet.expansions.postgresql_database import get_database
 
         db = get_database(settings)
+        bank = SimulatedBank(db)
         if init_schema:
             db.init_schema(SCHEMA_PATH)
-            bank = SimulatedBank(db)
             bank.init_schema()
-            bank.seed_demo_data(settings.student_id, settings.default_currency)
+
+        bank.init_account(
+            settings.student_id,
+            currency=settings.default_currency,
+        )
         memory = memory or PostgresLongTermMemory(db)
         cleanup = db.close
     else:

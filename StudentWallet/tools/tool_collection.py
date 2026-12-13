@@ -20,6 +20,7 @@ from StudentWallet.tools.read_tools import (
     retrieve_todays_expenses,
     retrieve_transaction_details,
     retrieve_weeks_expenses,
+    retrieve_financial_snapshot,
 )
 from StudentWallet.tools.write_tools import (
     add_expense,
@@ -31,6 +32,12 @@ from StudentWallet.tools.write_tools import (
     remove_expense,
     remove_recurring_expense,
     set_budget,
+    add_income,
+    add_recurring_income,
+    modify_income,
+    modify_recurring_income,
+    remove_income,
+    remove_recurring_income,
 )
 
 ALL_TOOLS = [
@@ -44,6 +51,7 @@ ALL_TOOLS = [
     retrieve_budget_status,
     retrieve_spending_by_category,
     retrieve_transaction_details,
+    retrieve_financial_snapshot,
     # 6.2 Planning and calculation tools (ToolKind.PLAN)
     calculate_daily_spending_limit,
     forecast_end_of_month_balance,
@@ -63,4 +71,10 @@ ALL_TOOLS = [
     set_budget,
     mark_transaction_reviewed,
     create_savings_goal,
+    add_income,
+    add_recurring_income,
+    modify_income,
+    modify_recurring_income,
+    remove_income,
+    remove_recurring_income,
 ]
