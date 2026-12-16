@@ -12,5 +12,5 @@ psycopg-pool>=3.2.0
 python-dotenv>=1.0.0
 #llama-cpp-python>=0.3.0
 
-# Local web testing GUI
+# Local web_app testing GUI
 flask>=3.0.0

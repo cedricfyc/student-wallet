@@ -1,10 +1,10 @@
-"""Simple, functional Flask local web GUI for testing StudentWallet.
+"""Simple, functional Flask local web_app GUI for testing StudentWallet.
 
 Run from the parent directory containing ``StudentWallet/``::
 
-    python -m StudentWallet.web
+    python -m StudentWallet.web_app
     # or with custom host/port/strict mode:
-    python -m StudentWallet.web --port 5050 --strict
+    python -m StudentWallet.web_app --port 5050 --strict
 """
 
 from __future__ import annotations
@@ -235,7 +235,7 @@ def create_app(
     agent: Optional[Agent] = None,
     resume: bool = False,
 ) -> Flask:
-    """Create and configure the Flask web application."""
+    """Create and configure the Flask web_app application."""
     app = Flask(__name__, template_folder=str(TEMPLATES_DIR))
 
     if agent is None:
@@ -299,7 +299,7 @@ def create_app(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="StudentWallet.web")
+    parser = argparse.ArgumentParser(prog="StudentWallet.web_app")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=5000, help="Bind port (default: 5000)")
     parser.add_argument("--resume", action="store_true", help="Resume persistent student thread.")

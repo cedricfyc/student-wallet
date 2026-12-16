@@ -2,12 +2,12 @@
 -- PostgreSQL database dump
 --
 
-\restrict ObaVosZixhcsHTCgvO8WVWyUPcd8OK2tRjwa8fn2HDDi5dRDkvkuqkipr3FB2Qd
+\restrict ZZrohM9a6q1WJvGNWrVhzcBBnKiGP7o8AiDctPYpcZ27w4RS3kxQJHvsboUUN8F
 
 -- Dumped from database version 19.0
 -- Dumped by pg_dump version 19.0
 
--- Started on 2026-12-13 20:06:26
+-- Started on 2026-12-16 01:13:09
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
@@ -793,6 +793,58 @@ COPY public.agent_events (id, session_id, turn_id, event_type, payload, cost, cr
 175	6	4008b0bc-ccc5-4d27-9b35-e93bfff90b98	tool_result	{"name": "retrieve_account_balance", "content": "{\\"account_id\\": 1, \\"account_name\\": \\"Student Checking\\", \\"balance\\": 2300.0, \\"currency\\": \\"EUR\\", \\"period\\": {\\"as_of\\": \\"2026-12-13T20:04:50.349264+01:00\\", \\"local_date\\": \\"2026-12-13\\"}, \\"timezone\\": \\"Europe/Berlin\\", \\"source_timestamp\\": \\"2026-12-13T20:04:50.349298+01:00\\"}", "is_error": false}	0	2026-12-13 20:04:50.351065+01
 178	6	4008b0bc-ccc5-4d27-9b35-e93bfff90b98	budget	{"turn": 18, "steps": 7, "writes": 1, "session": 50}	0	2026-12-13 20:04:53.134268+01
 176	6	4008b0bc-ccc5-4d27-9b35-e93bfff90b98	model_output	{"content": "The expenses are recorded, but the account balance still shows **€2,300.00**—they have **not** been reflected in that balance. Your recorded rent, food, and entertainment expenses total **€512.20**, which would leave **€1,787.80** if subtracted from €2,300.\\n\\nI couldn’t safely apply that subtraction: the expense-recording tool reported an available balance of €1,787.80, while the balance tool continues to report €2,300.00, and there’s no tool available here to directly reconcile or adjust the balance.", "outcome": "answer", "elapsed_s": 2.762}	1	2026-12-13 20:04:53.118107+01
+179	6	3213431f-0370-45b9-8c39-e521cfda61be	user_query	{"content": "Add an income of 120 for me helping my neighbours move out 2 weeks earlier."}	0	2026-12-13 20:08:01.170698+01
+180	6	3213431f-0370-45b9-8c39-e521cfda61be	model_output	{"content": "", "outcome": "tool_calls", "elapsed_s": 2.241, "tool_calls": ["add_income"]}	1	2026-12-13 20:08:03.455456+01
+181	6	3213431f-0370-45b9-8c39-e521cfda61be	tool_call	{"args": {"amount": 120, "category": "other", "currency": "EUR", "description": "Helped neighbours move out", "occurred_on": "2026-11-29"}, "name": "add_income"}	5	2026-12-13 20:08:07.953933+01
+182	6	3213431f-0370-45b9-8c39-e521cfda61be	tool_result	{"name": "add_income", "content": "{\\"status\\": \\"recorded_manual_income\\", \\"payment_initiated\\": false, \\"transaction\\": {\\"id\\": 7, \\"tx_type\\": \\"income\\", \\"amount\\": 120.0, \\"currency\\": \\"EUR\\", \\"category\\": \\"other\\", \\"description\\": \\"Helped neighbours move out\\", \\"date\\": \\"2026-11-29\\", \\"record_source\\": \\"manual\\", \\"voided\\": false}, \\"new_balance\\": 2420.0, \\"currency\\": \\"EUR\\"}", "is_error": false}	0	2026-12-13 20:08:07.975846+01
+183	6	3213431f-0370-45b9-8c39-e521cfda61be	model_output	{"content": "Recorded **€120** as income for helping your neighbours move, dated **29 November 2026**. Your tracked balance is now **€2,420.00**.", "outcome": "answer", "elapsed_s": 2.1}	1	2026-12-13 20:08:10.081091+01
+184	6	3213431f-0370-45b9-8c39-e521cfda61be	assistant_response	{"content": "Recorded **€120** as income for helping your neighbours move, dated **29 November 2026**. Your tracked balance is now **€2,420.00**."}	0	2026-12-13 20:08:10.095189+01
+185	6	3213431f-0370-45b9-8c39-e521cfda61be	budget	{"turn": 7, "steps": 2, "writes": 1, "session": 57}	0	2026-12-13 20:08:10.097919+01
+186	6	7f3b9de9-0648-480b-b691-6c191cab3734	user_query	{"content": "Where do you get this tracked balance from?"}	0	2026-12-13 20:09:38.59698+01
+187	6	7f3b9de9-0648-480b-b691-6c191cab3734	model_output	{"content": "", "outcome": "tool_calls", "elapsed_s": 1.938, "tool_calls": ["retrieve_account_balance"]}	1	2026-12-13 20:09:40.557783+01
+188	6	7f3b9de9-0648-480b-b691-6c191cab3734	tool_call	{"args": {}, "name": "retrieve_account_balance"}	1	2026-12-13 20:09:40.570686+01
+189	6	7f3b9de9-0648-480b-b691-6c191cab3734	tool_result	{"name": "retrieve_account_balance", "content": "{\\"account_id\\": 1, \\"account_name\\": \\"Student Checking\\", \\"balance\\": 2420.0, \\"currency\\": \\"EUR\\", \\"period\\": {\\"as_of\\": \\"2026-12-13T20:09:40.578233+01:00\\", \\"local_date\\": \\"2026-12-13\\"}, \\"timezone\\": \\"Europe/Berlin\\", \\"source_timestamp\\": \\"2026-12-13T20:09:40.578255+01:00\\"}", "is_error": false}	0	2026-12-13 20:09:40.579741+01
+190	6	7f3b9de9-0648-480b-b691-6c191cab3734	model_output	{"content": "I get it from the **Student Checking balance recorded in StudentWallet**, which I just checked: **€2,420.00** as of **13 December 2026**.\\n\\nIt’s the app’s tracked balance—not a live bank balance. Also, it may not reflect all recorded expenses: the balance tool still showed €2,300 after the €512.20 of expenses were recorded, so the figure may be inconsistent with your transaction history.", "outcome": "answer", "elapsed_s": 2.234}	1	2026-12-13 20:09:42.819737+01
+191	6	7f3b9de9-0648-480b-b691-6c191cab3734	assistant_response	{"content": "I get it from the **Student Checking balance recorded in StudentWallet**, which I just checked: **€2,420.00** as of **13 December 2026**.\\n\\nIt’s the app’s tracked balance—not a live bank balance. Also, it may not reflect all recorded expenses: the balance tool still showed €2,300 after the €512.20 of expenses were recorded, so the figure may be inconsistent with your transaction history."}	0	2026-12-13 20:09:42.833482+01
+192	6	7f3b9de9-0648-480b-b691-6c191cab3734	budget	{"turn": 3, "steps": 2, "writes": 0, "session": 60}	0	2026-12-13 20:09:42.835032+01
+193	7	16e539dc-5a02-40ee-927a-7a2ac6768e55	user_query	{"content": "Who am I?"}	0	2026-12-16 00:40:28.853685+01
+194	7	16e539dc-5a02-40ee-927a-7a2ac6768e55	model_output	{"content": "You’re Cedric, and you’re studying electrical engineering. You’re from Mauritius.", "outcome": "answer", "elapsed_s": 3.618}	1	2026-12-16 00:40:32.532314+01
+195	7	16e539dc-5a02-40ee-927a-7a2ac6768e55	assistant_response	{"content": "You’re Cedric, and you’re studying electrical engineering. You’re from Mauritius."}	0	2026-12-16 00:40:32.535902+01
+196	7	16e539dc-5a02-40ee-927a-7a2ac6768e55	budget	{"turn": 1, "steps": 1, "writes": 0, "session": 1}	0	2026-12-16 00:40:32.540009+01
+197	8	ef13f19c-02e6-4268-9be5-00291826cdb8	user_query	{"content": "Today expense ice cream from Lidl 3.5 euros, I started a gym membership at mcfit and I pay 20 euros every end of the month, I have my statutory public health insurance for students for 150 euros per month at the start of the month, add those recurring expenses"}	0	2026-12-16 00:44:00.089732+01
+198	8	ef13f19c-02e6-4268-9be5-00291826cdb8	model_output	{"content": "", "outcome": "tool_calls", "elapsed_s": 4.183, "tool_calls": ["add_expense", "add_recurring_expense", "add_recurring_expense"]}	1	2026-12-16 00:44:04.308169+01
+199	8	ef13f19c-02e6-4268-9be5-00291826cdb8	tool_call	{"args": {"amount": 3.5, "category": "food", "merchant": "Lidl", "description": "Ice cream", "occurred_on": "2026-12-16"}, "name": "add_expense"}	5	2026-12-16 00:44:43.013607+01
+200	8	ef13f19c-02e6-4268-9be5-00291826cdb8	tool_call	{"args": {"name": "Statutory public health insurance for students", "amount": 150, "category": "health", "frequency": "monthly", "billing_day": 1}, "name": "add_recurring_expense"}	5	2026-12-16 00:44:43.016468+01
+201	8	ef13f19c-02e6-4268-9be5-00291826cdb8	tool_result	{"name": "add_recurring_expense", "content": "{\\"status\\": \\"needs_revision\\", \\"rejected_args\\": {\\"name\\": \\"McFit gym membership\\", \\"amount\\": 20, \\"category\\": \\"health\\", \\"billing_day\\": 31, \\"frequency\\": \\"monthly\\"}, \\"user_feedback\\": \\"billing day is actually the 15th\\", \\"message\\": \\"User rejected this tool call with feedback. Update arguments per user_feedback and call the tool again.\\"}", "is_error": false}	0	2026-12-16 00:44:43.057885+01
+203	8	ef13f19c-02e6-4268-9be5-00291826cdb8	tool_result	{"name": "add_recurring_expense", "content": "{\\"status\\": \\"created\\", \\"recurring_expense\\": {\\"id\\": 2, \\"name\\": \\"Statutory public health insurance for students\\", \\"amount\\": 150.0, \\"category\\": \\"health\\", \\"billing_day\\": 1, \\"frequency\\": \\"monthly\\", \\"active\\": true}, \\"currency\\": \\"EUR\\"}", "is_error": false}	0	2026-12-16 00:44:43.061456+01
+202	8	ef13f19c-02e6-4268-9be5-00291826cdb8	tool_result	{"name": "add_expense", "content": "{\\"status\\": \\"recorded_manual_expense\\", \\"payment_initiated\\": false, \\"transaction\\": {\\"id\\": 8, \\"tx_type\\": \\"expense\\", \\"amount\\": 3.5, \\"currency\\": \\"EUR\\", \\"category\\": \\"food\\", \\"merchant\\": \\"Lidl\\", \\"description\\": \\"Ice cream\\", \\"date\\": \\"2026-12-16\\", \\"record_source\\": \\"manual\\", \\"reviewed\\": false, \\"reviewed_at\\": null, \\"voided\\": false}, \\"current_balance\\": 2420.0, \\"available_balance\\": 1904.3, \\"currency\\": \\"EUR\\"}", "is_error": false}	0	2026-12-16 00:44:43.059422+01
+204	8	ef13f19c-02e6-4268-9be5-00291826cdb8	model_output	{"content": "", "outcome": "tool_calls", "elapsed_s": 2.746, "tool_calls": ["add_recurring_expense"]}	1	2026-12-16 00:44:45.809833+01
+206	8	ef13f19c-02e6-4268-9be5-00291826cdb8	tool_result	{"name": "add_recurring_expense", "content": "{\\"status\\": \\"created\\", \\"recurring_expense\\": {\\"id\\": 3, \\"name\\": \\"McFit gym membership\\", \\"amount\\": 20.0, \\"category\\": \\"health\\", \\"billing_day\\": 15, \\"frequency\\": \\"monthly\\", \\"active\\": true}, \\"currency\\": \\"EUR\\"}", "is_error": false}	0	2026-12-16 00:44:51.787996+01
+208	8	ef13f19c-02e6-4268-9be5-00291826cdb8	assistant_response	{"content": "Recorded today’s Lidl ice cream expense: **€3.50** (food).\\n\\nAdded both monthly recurring expenses:\\n- **McFit gym membership:** €20, billed on the **15th**\\n- **Student public health insurance:** €150, billed on the **1st**"}	0	2026-12-16 00:44:53.61691+01
+210	8	c0dcfefb-3eb2-44a1-b736-5a2e977e8d32	user_query	{"content": "give current balance"}	0	2026-12-16 00:45:36.322108+01
+211	8	c0dcfefb-3eb2-44a1-b736-5a2e977e8d32	model_output	{"content": "", "outcome": "tool_calls", "elapsed_s": 1.71, "tool_calls": ["retrieve_account_balance"]}	1	2026-12-16 00:45:38.046148+01
+214	8	c0dcfefb-3eb2-44a1-b736-5a2e977e8d32	model_output	{"content": "Your current tracked balance is **€2,420.00**.", "outcome": "answer", "elapsed_s": 1.716}	1	2026-12-16 00:45:39.777472+01
+216	8	c0dcfefb-3eb2-44a1-b736-5a2e977e8d32	budget	{"turn": 3, "steps": 2, "writes": 0, "session": 21}	0	2026-12-16 00:45:39.785443+01
+219	8	6b64cd49-14f7-49ca-bf27-5162010cbf0a	tool_call	{"args": {}, "name": "retrieve_weeks_expenses"}	1	2026-12-16 00:46:00.513103+01
+221	8	6b64cd49-14f7-49ca-bf27-5162010cbf0a	model_output	{"content": "This week (Dec 14–20), you’ve recorded **one expense**:\\n\\n- **Lidl — Ice cream:** €3.50 (food)\\n\\n**Total: €3.50**", "outcome": "answer", "elapsed_s": 2.083}	1	2026-12-16 00:46:02.615213+01
+223	8	6b64cd49-14f7-49ca-bf27-5162010cbf0a	budget	{"turn": 3, "steps": 2, "writes": 0, "session": 24}	0	2026-12-16 00:46:02.623556+01
+226	8	3839a3b7-39cb-44e4-9f44-632291cd6017	tool_call	{"args": {"date_to": "2026-12-31", "date_from": "2026-12-01"}, "name": "retrieve_expenses"}	1	2026-12-16 00:48:07.262051+01
+228	8	3839a3b7-39cb-44e4-9f44-632291cd6017	model_output	{"content": "Your recorded expenses for **December 2026** total **€515.70**:\\n\\n- **Rent:** €500.00 (housing)\\n- **Bouldering with friends:** €11.00 (entertainment)\\n- **Lidl croissants:** €1.20 (food)\\n- **Lidl ice cream:** €3.50 (food)\\n\\nThis list includes recorded transactions; it doesn’t show the recurring bills you added unless they’ve been recorded as expenses.", "outcome": "answer", "elapsed_s": 3.023}	1	2026-12-16 00:48:10.302581+01
+230	8	3839a3b7-39cb-44e4-9f44-632291cd6017	budget	{"turn": 3, "steps": 2, "writes": 0, "session": 27}	0	2026-12-16 00:48:10.31793+01
+205	8	ef13f19c-02e6-4268-9be5-00291826cdb8	tool_call	{"args": {"name": "McFit gym membership", "amount": 20, "category": "health", "frequency": "monthly", "billing_day": 15}, "name": "add_recurring_expense"}	5	2026-12-16 00:44:51.760945+01
+207	8	ef13f19c-02e6-4268-9be5-00291826cdb8	model_output	{"content": "Recorded today’s Lidl ice cream expense: **€3.50** (food).\\n\\nAdded both monthly recurring expenses:\\n- **McFit gym membership:** €20, billed on the **15th**\\n- **Student public health insurance:** €150, billed on the **1st**", "outcome": "answer", "elapsed_s": 1.813}	1	2026-12-16 00:44:53.603397+01
+209	8	ef13f19c-02e6-4268-9be5-00291826cdb8	budget	{"turn": 18, "steps": 3, "writes": 3, "session": 18}	0	2026-12-16 00:44:53.618101+01
+212	8	c0dcfefb-3eb2-44a1-b736-5a2e977e8d32	tool_call	{"args": {}, "name": "retrieve_account_balance"}	1	2026-12-16 00:45:38.048971+01
+213	8	c0dcfefb-3eb2-44a1-b736-5a2e977e8d32	tool_result	{"name": "retrieve_account_balance", "content": "{\\"account_id\\": 1, \\"account_name\\": \\"Student Checking\\", \\"balance\\": 2420.0, \\"currency\\": \\"EUR\\", \\"period\\": {\\"as_of\\": \\"2026-12-16T00:45:38.056541+01:00\\", \\"local_date\\": \\"2026-12-16\\"}, \\"timezone\\": \\"Europe/Berlin\\", \\"source_timestamp\\": \\"2026-12-16T00:45:38.056567+01:00\\"}", "is_error": false}	0	2026-12-16 00:45:38.05822+01
+215	8	c0dcfefb-3eb2-44a1-b736-5a2e977e8d32	assistant_response	{"content": "Your current tracked balance is **€2,420.00**."}	0	2026-12-16 00:45:39.784357+01
+217	8	6b64cd49-14f7-49ca-bf27-5162010cbf0a	user_query	{"content": "what were my expenses this week?"}	0	2026-12-16 00:45:58.747052+01
+218	8	6b64cd49-14f7-49ca-bf27-5162010cbf0a	model_output	{"content": "", "outcome": "tool_calls", "elapsed_s": 1.746, "tool_calls": ["retrieve_weeks_expenses"]}	1	2026-12-16 00:46:00.507919+01
+220	8	6b64cd49-14f7-49ca-bf27-5162010cbf0a	tool_result	{"name": "retrieve_weeks_expenses", "content": "{\\"account_id\\": 1, \\"currency\\": \\"EUR\\", \\"period\\": {\\"from\\": \\"2026-12-14\\", \\"to\\": \\"2026-12-20\\"}, \\"count\\": 1, \\"total_expenses\\": 3.5, \\"entries\\": [{\\"id\\": 8, \\"tx_type\\": \\"expense\\", \\"amount\\": 3.5, \\"currency\\": \\"EUR\\", \\"category\\": \\"food\\", \\"merchant\\": \\"Lidl\\", \\"description\\": \\"Ice cream\\", \\"date\\": \\"2026-12-16\\", \\"record_source\\": \\"manual\\", \\"reviewed\\": false, \\"reviewed_at\\": null, \\"voided\\": false}], \\"timezone\\": \\"Europe/Berlin\\", \\"source_timestamp\\": \\"2026-12-16T00:46:00.527778+01:00\\"}", "is_error": false}	0	2026-12-16 00:46:00.529773+01
+222	8	6b64cd49-14f7-49ca-bf27-5162010cbf0a	assistant_response	{"content": "This week (Dec 14–20), you’ve recorded **one expense**:\\n\\n- **Lidl — Ice cream:** €3.50 (food)\\n\\n**Total: €3.50**"}	0	2026-12-16 00:46:02.622431+01
+224	8	3839a3b7-39cb-44e4-9f44-632291cd6017	user_query	{"content": "What are my expenses for this month?"}	0	2026-12-16 00:48:04.531668+01
+225	8	3839a3b7-39cb-44e4-9f44-632291cd6017	model_output	{"content": "", "outcome": "tool_calls", "elapsed_s": 2.711, "tool_calls": ["retrieve_expenses"]}	1	2026-12-16 00:48:07.254868+01
+227	8	3839a3b7-39cb-44e4-9f44-632291cd6017	tool_result	{"name": "retrieve_expenses", "content": "{\\"account_id\\": 1, \\"currency\\": \\"EUR\\", \\"period\\": {\\"from\\": \\"2026-12-01\\", \\"to\\": \\"2026-12-31\\"}, \\"count\\": 4, \\"total_expenses\\": 515.7, \\"entries\\": [{\\"id\\": 8, \\"tx_type\\": \\"expense\\", \\"amount\\": 3.5, \\"currency\\": \\"EUR\\", \\"category\\": \\"food\\", \\"merchant\\": \\"Lidl\\", \\"description\\": \\"Ice cream\\", \\"date\\": \\"2026-12-16\\", \\"record_source\\": \\"manual\\", \\"reviewed\\": false, \\"reviewed_at\\": null, \\"voided\\": false}, {\\"id\\": 2, \\"tx_type\\": \\"expense\\", \\"amount\\": 1.2, \\"currency\\": \\"EUR\\", \\"category\\": \\"food\\", \\"merchant\\": \\"Lidl\\", \\"description\\": \\"Croissants\\", \\"date\\": \\"2026-12-13\\", \\"record_source\\": \\"manual\\", \\"reviewed\\": false, \\"reviewed_at\\": null, \\"voided\\": false}, {\\"id\\": 1, \\"tx_type\\": \\"expense\\", \\"amount\\": 11.0, \\"currency\\": \\"EUR\\", \\"category\\": \\"entertainment\\", \\"merchant\\": \\"Rock Inn\\", \\"description\\": \\"Bouldering with friends\\", \\"date\\": \\"2026-12-12\\", \\"record_source\\": \\"manual\\", \\"reviewed\\": false, \\"reviewed_at\\": null, \\"voided\\": false}, {\\"id\\": 6, \\"tx_type\\": \\"expense\\", \\"amount\\": 500.0, \\"currency\\": \\"EUR\\", \\"category\\": \\"housing\\", \\"merchant\\": \\"\\", \\"description\\": \\"Rent\\", \\"date\\": \\"2026-12-01\\", \\"record_source\\": \\"manual\\", \\"reviewed\\": false, \\"reviewed_at\\": null, \\"voided\\": false}], \\"timezone\\": \\"Europe/Berlin\\", \\"source_timestamp\\": \\"2026-12-16T00:48:07.272384+01:00\\"}", "is_error": false}	0	2026-12-16 00:48:07.274291+01
+229	8	3839a3b7-39cb-44e4-9f44-632291cd6017	assistant_response	{"content": "Your recorded expenses for **December 2026** total **€515.70**:\\n\\n- **Rent:** €500.00 (housing)\\n- **Bouldering with friends:** €11.00 (entertainment)\\n- **Lidl croissants:** €1.20 (food)\\n- **Lidl ice cream:** €3.50 (food)\\n\\nThis list includes recorded transactions; it doesn’t show the recurring bills you added unless they’ve been recorded as expenses."}	0	2026-12-16 00:48:10.316857+01
 \.
 
 
@@ -804,6 +856,7 @@ COPY public.agent_events (id, session_id, turn_id, event_type, payload, cost, cr
 
 COPY public.agent_facts (id, student_id, fact, created_at) FROM stdin;
 1	Ced	I am Cedric, studying Electrical engineering from Mauritius.	2026-12-13 18:09:54.679847+01
+2	Ced	asdasdad	2026-12-16 00:40:20.813493+01
 \.
 
 
@@ -819,7 +872,9 @@ COPY public.agent_sessions (id, student_id, budget_policy, started_at, ended_at)
 3	Ced	{"turn_limit": 30, "llm_call_cost": 1, "session_limit": 300, "max_steps_per_turn": 8, "max_writes_per_turn": 3}	2026-12-13 18:09:30.942861+01	2026-12-13 18:12:58.70796+01
 4	Ced	{"turn_limit": 30, "llm_call_cost": 1, "session_limit": 300, "max_steps_per_turn": 8, "max_writes_per_turn": 3}	2026-12-13 19:32:23.873817+01	2026-12-13 19:37:35.259263+01
 5	Ced	{"turn_limit": 30, "llm_call_cost": 1, "session_limit": 300, "max_steps_per_turn": 8, "max_writes_per_turn": 3}	2026-12-13 19:37:48.194975+01	2026-12-13 19:58:44.049745+01
-6	Ced	{"turn_limit": 30, "llm_call_cost": 1, "session_limit": 300, "max_steps_per_turn": 8, "max_writes_per_turn": 3}	2026-12-13 19:58:52.851535+01	\N
+6	Ced	{"turn_limit": 30, "llm_call_cost": 1, "session_limit": 300, "max_steps_per_turn": 8, "max_writes_per_turn": 3}	2026-12-13 19:58:52.851535+01	2026-12-14 00:34:42.746262+01
+7	Ced	{"turn_limit": 30, "llm_call_cost": 1, "session_limit": 300, "max_steps_per_turn": 8, "max_writes_per_turn": 3}	2026-12-16 00:40:02.220837+01	2026-12-16 00:41:08.150273+01
+8	Ced	{"turn_limit": 30, "llm_call_cost": 1, "session_limit": 300, "max_steps_per_turn": 8, "max_writes_per_turn": 3}	2026-12-16 00:41:48.477833+01	\N
 \.
 
 
@@ -830,7 +885,7 @@ COPY public.agent_sessions (id, student_id, budget_policy, started_at, ended_at)
 --
 
 COPY public.bank_accounts (id, student_id, account_name, currency, balance, created_at) FROM stdin;
-1	Ced	Student Checking	EUR	2300.00	2026-12-13 17:42:05.157429+01
+1	Ced	Student Checking	EUR	2420.00	2026-12-13 17:42:05.157429+01
 \.
 
 
@@ -853,6 +908,10 @@ COPY public.bank_audit_events (id, account_id, entity_type, entity_id, action, o
 10	1	transaction	6	add_manual_expense	\N	{"id": 6, "date": "2026-12-01", "amount": 500.0, "voided": false, "tx_type": "expense", "category": "housing", "currency": "EUR", "merchant": "", "reviewed": false, "description": "Rent", "reviewed_at": null, "record_source": "manual"}		2026-12-13 20:02:04.191819+01
 11	1	budget	2	set_budget	\N	{"id": 2, "amount": 100.0, "period": "2026-12", "category": "entertainment", "currency": "EUR"}		2026-12-13 20:02:04.191282+01
 12	1	transaction	6	modify_expense	{"id": 6, "date": "2026-12-01", "amount": 500.0, "voided": false, "tx_type": "expense", "category": "housing", "currency": "EUR", "merchant": "", "reviewed": false, "description": "Rent", "reviewed_at": null, "record_source": "manual"}	{"id": 6, "date": "2026-12-01", "amount": 500.0, "voided": false, "tx_type": "expense", "category": "housing", "currency": "EUR", "merchant": "", "reviewed": false, "description": "Rent", "reviewed_at": null, "record_source": "manual"}		2026-12-13 20:04:48.54645+01
+13	1	transaction	7	add_manual_income	\N	{"id": 7, "date": "2026-11-29", "amount": 120.0, "voided": false, "tx_type": "income", "category": "other", "currency": "EUR", "description": "Helped neighbours move out", "record_source": "manual"}		2026-12-13 20:08:07.97201+01
+14	1	transaction	8	add_manual_expense	\N	{"id": 8, "date": "2026-12-16", "amount": 3.5, "voided": false, "tx_type": "expense", "category": "food", "currency": "EUR", "merchant": "Lidl", "reviewed": false, "description": "Ice cream", "reviewed_at": null, "record_source": "manual"}		2026-12-16 00:44:43.033426+01
+15	1	recurring_expense	2	add_recurring_expense	\N	{"id": 2, "name": "Statutory public health insurance for students", "active": true, "amount": 150.0, "category": "health", "frequency": "monthly", "billing_day": 1}		2026-12-16 00:44:43.035727+01
+16	1	recurring_expense	3	add_recurring_expense	\N	{"id": 3, "name": "McFit gym membership", "active": true, "amount": 20.0, "category": "health", "frequency": "monthly", "billing_day": 15}		2026-12-16 00:44:51.778456+01
 \.
 
 
@@ -886,6 +945,8 @@ COPY public.bank_expected_income (id, account_id, name, amount, currency, catego
 
 COPY public.bank_recurring_expenses (id, account_id, name, amount, category, billing_day, frequency, active, created_at, updated_at) FROM stdin;
 1	1	Netflix (student discount)	8.00	subscriptions	1	monthly	t	2026-12-13 17:45:46.447441+01	2026-12-13 17:45:46.447441+01
+2	1	Statutory public health insurance for students	150.00	health	1	monthly	t	2026-12-16 00:44:43.035727+01	2026-12-16 00:44:43.035727+01
+3	1	McFit gym membership	20.00	health	15	monthly	t	2026-12-16 00:44:51.778456+01	2026-12-16 00:44:51.778456+01
 \.
 
 
@@ -924,6 +985,8 @@ COPY public.bank_transactions (id, account_id, tx_type, amount, currency, catego
 4	1	income	2300.00	EUR	other		Current account balance reported by user	2026-12-13	manual	f	\N	\N		2026-12-13 19:43:57.58266+01
 5	1	income	2300.00	EUR	other		Bank transfer	2026-12-06	manual	f	\N	\N		2026-12-13 20:00:23.570778+01
 6	1	expense	500.00	EUR	housing		Rent	2026-12-01	manual	f	\N	\N		2026-12-13 20:02:04.191819+01
+7	1	income	120.00	EUR	other		Helped neighbours move out	2026-11-29	manual	f	\N	\N		2026-12-13 20:08:07.97201+01
+8	1	expense	3.50	EUR	food	Lidl	Ice cream	2026-12-16	manual	f	\N	\N		2026-12-16 00:44:43.033426+01
 \.
 
 
@@ -933,7 +996,7 @@ COPY public.bank_transactions (id, account_id, tx_type, amount, currency, catego
 -- Name: agent_events_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
 --
 
-SELECT pg_catalog.setval('public.agent_events_id_seq', 178, true);
+SELECT pg_catalog.setval('public.agent_events_id_seq', 230, true);
 
 
 --
@@ -942,7 +1005,7 @@ SELECT pg_catalog.setval('public.agent_events_id_seq', 178, true);
 -- Name: agent_facts_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
 --
 
-SELECT pg_catalog.setval('public.agent_facts_id_seq', 1, true);
+SELECT pg_catalog.setval('public.agent_facts_id_seq', 2, true);
 
 
 --
@@ -951,7 +1014,7 @@ SELECT pg_catalog.setval('public.agent_facts_id_seq', 1, true);
 -- Name: agent_sessions_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
 --
 
-SELECT pg_catalog.setval('public.agent_sessions_id_seq', 6, true);
+SELECT pg_catalog.setval('public.agent_sessions_id_seq', 8, true);
 
 
 --
@@ -969,7 +1032,7 @@ SELECT pg_catalog.setval('public.bank_accounts_id_seq', 1, true);
 -- Name: bank_audit_events_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
 --
 
-SELECT pg_catalog.setval('public.bank_audit_events_id_seq', 12, true);
+SELECT pg_catalog.setval('public.bank_audit_events_id_seq', 16, true);
 
 
 --
@@ -996,7 +1059,7 @@ SELECT pg_catalog.setval('public.bank_expected_income_id_seq', 1, false);
 -- Name: bank_recurring_expenses_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
 --
 
-SELECT pg_catalog.setval('public.bank_recurring_expenses_id_seq', 1, true);
+SELECT pg_catalog.setval('public.bank_recurring_expenses_id_seq', 3, true);
 
 
 --
@@ -1023,7 +1086,7 @@ SELECT pg_catalog.setval('public.bank_savings_goals_id_seq', 1, false);
 -- Name: bank_transactions_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
 --
 
-SELECT pg_catalog.setval('public.bank_transactions_id_seq', 6, true);
+SELECT pg_catalog.setval('public.bank_transactions_id_seq', 8, true);
 
 
 --
@@ -1302,11 +1365,11 @@ ALTER TABLE ONLY public.bank_transactions
     ADD CONSTRAINT bank_transactions_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.bank_accounts(id) ON DELETE CASCADE;
 
 
--- Completed on 2026-12-13 20:06:27
+-- Completed on 2026-12-16 01:13:10
 
 --
 -- PostgreSQL database dump complete
 --
 
-\unrestrict ObaVosZixhcsHTCgvO8WVWyUPcd8OK2tRjwa8fn2HDDi5dRDkvkuqkipr3FB2Qd
+\unrestrict ZZrohM9a6q1WJvGNWrVhzcBBnKiGP7o8AiDctPYpcZ27w4RS3kxQJHvsboUUN8F
 
