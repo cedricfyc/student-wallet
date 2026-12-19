@@ -130,6 +130,10 @@ class Agent:
         """Return recently stored long-term facts for the current student."""
         return self.memory.facts(self.settings.student_id, limit=limit)
 
+    def forget(self, fact: str) -> None:
+        """Delete a fact of the current student."""
+        self.memory.forget(self.settings.student_id, fact)
+
     def close(self) -> None:
         if not self._closed:
             self._closed = True

@@ -69,6 +69,12 @@ class PostgresLongTermMemory:
         )
         return [r["fact"] for r in rows]
 
+    def forget(self, student_id: str, fact: str) -> None:
+        self._db.execute(
+            "DELETE FROM agent_facts WHERE student_id = %s AND fact = %s",
+            (student_id, fact),
+        )
+
     def sessions(self, student_id: str, limit: int = 50) -> list[dict[str, Any]]:
         """List a student's newest sessions with totals for the trace viewer."""
         return self._db.fetch_all(

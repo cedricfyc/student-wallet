@@ -297,6 +297,12 @@ def create_app(
         controller.agent.remember(fact)
         return jsonify({"facts": controller.agent.facts(limit=15)})
 
+    @app.post("/api/facts/delete")
+    def api_delete_fact():
+        data = request.get_json(silent=True) or {}
+        controller.agent.forget(str(data.get("fact", "")))
+        return jsonify({"facts": controller.agent.facts(limit=15)})
+
     return app
 
 
