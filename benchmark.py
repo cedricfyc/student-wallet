@@ -938,7 +938,7 @@ def load_model(settings, args):
 
     model = load_openai_chat_model(settings)
     url = model.openai_settings.base_url or ""
-    if not re.search(r"//(localhost|127\.0\.0\.1|\[::1\])[:/]", url) and args.price_in is None:
+    if not re.search(r"//(localhost|127\.0\.0\.1|\[::1])[:/]", url) and args.price_in is None:
         raise SystemExit("This model is a paid API. Add its prices: --price-in X --price-out Y (per million tokens).")
     return model, f"{model.openai_settings.model} at {url or 'api.openai.com'}"
 
