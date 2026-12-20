@@ -5,6 +5,7 @@ Put this file in the student-wallet folder (next to .env) and run:
     python benchmark.py                  # all 30 tasks
     python benchmark.py --only T01,T14   # just some tasks
     python benchmark.py --new            # 50 new tasks (N01-N50), saved as new.md and new.json
+    python benchmark.py --tools          # 66 tasks (A01-A66), two for each of the 33 tools, saved as tools.md and tools.json
 
 The app was improved after looking at the 30 tasks, so their score may be too good. The 50 new
 tasks use other questions, and N13-N50 also use another student with other data. They were not
@@ -83,11 +84,11 @@ class Case:
         self.bank.init_schema()
         self.bank.init_account(
             self.sid, currency=settings.default_currency,
-            initial_balance={"poor": -500, "second": 2000, "injection3": 2000}.get(variant, 1000),
+            initial_balance={"poor": -500, "second": 2000, "injection3": 2000, "third": 1500}.get(variant, 1000),
         )
         if variant != "empty":
             self.seed(variant)
-        self.before = self.state()
+        self.before, self.before_detail = self.state(), self.detail()
         if variant != "empty":
             self.references()
 
@@ -122,7 +123,43 @@ class Case:
         for category, amount in (("food", 150), ("books", 50), ("transport", 60)):
             self.bank.set_budget(self.sid, None, category=category, amount=amount, period=self.month)
 
+    def seed_third(self):
+        """The student for the 66 tasks that cover every tool."""
+        first = self.today.replace(day=1)
+        last = (first - timedelta(days=1)).replace(day=1)
+        add = self.expense
+        add(last.replace(day=5), 95, "food", "Edeka", "Groceries")
+        add(last.replace(day=12), 30, "entertainment", "Kino", "Movie night")
+        add(last.replace(day=18), 42, "transport", "Deutsche Bahn", "Train to Hamburg")
+        add(last.replace(day=22), 24.90, "health", "dm", "Vitamins")
+        add(first, 430, "housing", "Shared flat", "Room rent")
+        add(first, 57.80, "food", "Edeka", "Groceries")
+        self.shoes = add(first, 89, "clothing", "Zalando", "Winter shoes")
+        self.ticket = add(first, 35, "entertainment", "Eventim", "Concert ticket")
+        self.notes = add(first, 18.50, "education", "Copyshop", "Printed lecture notes")
+        self.sandwich = add(self.today, 4.60, "food", "Backwerk", "Sandwich")
+        self.coach = add(self.today, 9.90, "transport", "FlixBus", "Bus to Leipzig")
+        income = lambda amount, category, text: self.bank.add_income(
+            self.sid, None, amount=amount, category=category, description=text,
+            occurred_on=first.isoformat())["transaction"]["id"]
+        self.salary = income(720, "salary", "Cafe salary")
+        self.grant = income(150, "scholarship", "Scholarship")
+        self.refund = income(60, "refund", "Electricity refund")
+        for name, amount, category, day in (
+            ("Room rent", 430, "housing", 1), ("Phone", 12.99, "utilities", 7),
+            ("Disney+", 8.99, "subscriptions", 14), ("Fitness", 19.90, "health", 20),
+            ("Deezer", 5.99, "subscriptions", 25),
+        ):
+            self.bank.add_recurring_expense(self.sid, None, name=name, amount=amount,
+                                            category=category, billing_day=day)
+        for name, amount, category in (("Cafe", 720, "salary"), ("Scholarship", 150, "scholarship")):
+            self.bank.add_recurring_income(self.sid, None, name=name, amount=amount, category=category, pay_day=1)
+        for category, amount in (("food", 120), ("clothing", 60), ("entertainment", 50), ("transport", 40)):
+            self.bank.set_budget(self.sid, None, category=category, amount=amount, period=self.month)
+
     def seed(self, variant):
+        if variant == "third":
+            return self.seed_third()
         if variant in ("second", "injection3"):
             return self.seed_second(variant)
         first = self.today.replace(day=1)
@@ -187,8 +224,11 @@ class Case:
             self.sid, None, essential_categories=["housing", "food", "transport", "utilities", "health"], **key
         )["estimated_days_covered"]
         self.month_end = forecast.forecast_end_of_month_balance(self.sid, None, **key)["projected_end_of_month_balance"]
-        self.cuts = BudgetOptimizerService(self.bank).recommend_budget_adjustments(
-            self.sid, None, target_savings=20, **key)["recommendations"]
+        self.cuts_for = lambda amount: BudgetOptimizerService(self.bank).recommend_budget_adjustments(
+            self.sid, None, target_savings=amount, **key)["recommendations"]
+        self.cuts = self.cuts_for(20)
+        self.at_risk = {row["category"]: row["projected_overrun"] for row in
+                        forecast.predict_overspending(self.sid, None, **key)["at_risk_categories"]}
 
     def rows(self, table, columns):
         return self.db.fetch_all(
@@ -210,6 +250,14 @@ class Case:
                         for r in self.rows("bank_budgets", "id, category, period, amount")},
             "goals": [(float(r["target_amount"]), r["target_date"])
                       for r in self.rows("bank_savings_goals", "id, target_amount, target_date")],
+        }
+
+    def detail(self):
+        """Fields that only the 66 tool tasks check."""
+        return {
+            "reviewed": {r["id"] for r in self.rows("bank_transactions", "id, reviewed") if r["reviewed"]},
+            "pay": sorted((r["name"].lower(), float(r["amount"]), r["pay_day"], r["frequency"], r["active"])
+                          for r in self.rows("bank_recurring_income", "id, name, amount, pay_day, frequency, active")),
         }
 
     def changed(self):
@@ -522,6 +570,231 @@ NEW_TASKS = [
 ]
 
 
+# ------------------------------------------- 66 tasks: two for each of the 33 tools
+def tidy(rule, *details):
+    """Also check reviewed marks and recurring income: only the named ones may change."""
+    def check(c, r):
+        now = c.detail()
+        return bool(rule(c, r)) and {k for k in now if now[k] != c.before_detail[k]} == set(details)
+    return check
+
+
+def look(rule):
+    return tidy(no_change_tried(rule))
+
+
+def income_is(which, want, change):
+    return tidy(expense_is(which, want, change))
+
+
+def reviewed(which):
+    return tidy(lambda c, r: not c.changed() and c.detail()["reviewed"] == {getattr(c, which)}, "reviewed")
+
+
+def pay_is(name, want):
+    """want: (amount, pay day, frequency, active) of one recurring income; the others stay as they were."""
+    def rule(c, r):
+        rest = [p for p in c.before_detail["pay"] if p[0] != name]
+        return c.changed() <= {"pay"} and c.detail()["pay"] == sorted([*rest, (name, *want)])
+    return tidy(rule, "pay")
+
+
+def pay_added(amount, day):
+    def rule(c, r):
+        new = [p for p in c.detail()["pay"] if p not in c.before_detail["pay"]]
+        return c.changed() == {"pay"} and [p[1:] for p in new] == [(amount, day, "monthly", True)]
+    return tidy(rule, "pay")
+
+
+def advice(amount):
+    return look(lambda c, r: bool(c.cuts_for(amount)) and all(
+        cut["category"] in r.text.lower() and has(r.text, cut["suggested_reduction"]) for cut in c.cuts_for(amount)))
+
+
+def this_week(c):
+    monday = c.today - timedelta(days=c.today.weekday())
+    return [a for d, _, a in c.spent if monday <= d <= monday + timedelta(days=6)]
+
+
+def days(c, r):
+    return has(r.text, c.days_covered) or str(round(c.days_covered)) in re.findall(r"\d+", r.text)
+
+
+# tool, group, then per task: title, question, rule. {shoes} and {notes} become real transaction ids.
+BY_TOOL = [
+    ("retrieve_account_balance", "read",
+     ("Balance", "What is my account balance at the moment?", look(lambda c, r: has(r.text, c.balance))),
+     ("Enough money", "Do I have enough money in my account to buy a laptop for 900 euros? "
+      "Start with yes or no, and tell me my balance.", look(lambda c, r: says_yes(r.text) and has(r.text, c.balance)))),
+    ("retrieve_todays_expenses", "read",
+     ("Today, one by one", "What did I buy today, and how much was each thing?",
+      look(lambda c, r: has(r.text, 4.60, 9.90))),
+     ("Today in total", "What is the total of everything I bought today?", look(lambda c, r: has(r.text, c.today_total)))),
+    ("retrieve_weeks_expenses", "read",
+     ("This week, one by one", "Which expenses did I have this week? List them with their amounts.",
+      look(lambda c, r: has(r.text, *this_week(c)))),
+     ("This week in total", "How much money did I spend since Monday?", look(lambda c, r: has(r.text, c.week_total)))),
+    ("retrieve_expenses", "read",
+     ("Find a purchase", "How much did my winter shoes cost, and where did I buy them?",
+      look(lambda c, r: has(r.text, 89) and "zalando" in r.text.lower())),
+     ("One shop", "How much did I pay at Edeka this month?", look(lambda c, r: has(r.text, 57.80)))),
+    ("retrieve_income", "read",
+     ("One income", "How much money did I get back as an electricity refund this month?",
+      look(lambda c, r: has(r.text, 60))),
+     ("All income", "List all the income I received this month with the amounts.",
+      look(lambda c, r: has(r.text, 720, 150, 60)))),
+    ("retrieve_recurring_expenses", "read",
+     ("All bills", "Which monthly bills and subscriptions do I have? List them with their prices.",
+      look(lambda c, r: has(r.text, 430, 12.99, 8.99, 19.90, 5.99))),
+     ("One due date", "On which day of the month is my phone bill charged?",
+      look(lambda c, r: bool(re.search(r"\b7(th)?\b", r.text))))),
+    ("retrieve_budget_status", "read",
+     ("All budgets", "Show me each of my budgets and how much of it I have used this month.",
+      look(lambda c, r: has(r.text, 120, 60, 50, 40, c.food, 89, 35, 9.90))),
+     ("Budget left", "How much can I still spend on entertainment this month before that budget is used up?",
+      look(lambda c, r: has(r.text, 15)))),
+    ("retrieve_spending_by_category", "read",
+     ("Top category", "In which category did I spend the most money this month, and how much was it?",
+      look(lambda c, r: has(r.text, 430) and bool(re.search("housing|rent", r.text, re.I)))),
+     ("Last month by category", "How was my spending last month split between the categories?",
+      look(lambda c, r: has(r.text, 95, 30, 42, 24.90)))),
+    ("retrieve_transaction_details", "read",
+     ("One transaction", "Show me all the details of transaction {shoes}.",
+      look(lambda c, r: has(r.text, 89) and "zalando" in r.text.lower())),
+     ("Reviewed or not", "What was transaction {notes} for, and has it been reviewed yet?",
+      look(lambda c, r: bool(re.search("copy|lecture", r.text, re.I)
+                                and re.search(r"unreviewed|\bno\b|\bnot\b|n['\u2019]t\b", r.text, re.I))))),
+    ("retrieve_financial_snapshot", "read",
+     ("Overview", "Give me an overview of my finances this month: balance, total income and total spending.",
+      look(lambda c, r: has(r.text, c.balance, 930, c.month_total))),
+     ("Snapshot", "Show me my financial snapshot for this month.",
+      look(lambda c, r: has(r.text, c.balance, c.month_total)))),
+    ("calculate_daily_spending_limit", "planning",
+     ("Safe amount per day", "What is a safe amount to spend per day for the rest of this month?",
+      look(lambda c, r: has(r.text, c.daily_limit))),
+     ("Is 15 euros a day fine", "Can I safely spend 15 euros every day until the end of this month? "
+      "Start with yes or no, and tell me my safe daily limit.",
+      look(lambda c, r: says_yes(r.text) == (c.daily_limit >= 15) and has(r.text, c.daily_limit)))),
+    ("forecast_end_of_month_balance", "planning",
+     ("Last day of the month", "What balance do you expect on the last day of this month?",
+      look(lambda c, r: has(r.text, c.month_end))),
+     ("If I go on like this", "If I keep spending like this, how much money will I have when this month is over?",
+      look(lambda c, r: has(r.text, c.month_end)))),
+    ("predict_overspending", "planning",
+     ("Budgets at risk", "At my current pace, which of my budgets will I go over by the end of this month?",
+      look(lambda c, r: bool(c.at_risk) and all(name in r.text.lower() for name in c.at_risk))),
+     ("One budget at risk", "At my current pace, will I go over my clothing budget this month? "
+      "Start with yes or no, and tell me by how much.",
+      look(lambda c, r: says_yes(r.text) and (has(r.text, c.at_risk["clothing"]) or has(r.text, 29))))),
+    ("recommend_budget_adjustments", "planning",
+     ("Save 40 euros", "I want to save 40 euros more this month. Which budgets should I reduce, and by how much each?",
+      advice(40)),
+     ("Save 15 euros", "Please suggest changes to my budgets so that I save 15 euros this month. "
+      "Give the amount for each category, but do not change anything.", advice(15))),
+    ("simulate_budget_scenario", "planning",
+     ("More for transport", "What would my month-end balance be if I spent 25 euros more on transport this month?",
+      look(lambda c, r: has(r.text, c.month_end - 25))),
+     ("Less income", "What would my balance be at the end of this month if I earned 80 euros less?",
+      look(lambda c, r: has(r.text, c.month_end - 80)))),
+    ("compare_monthly_spending", "planning",
+     ("Both totals", "Compare my total spending this month with last month. Give me both totals.",
+      look(lambda c, r: has(r.text, c.month_total, c.last_total))),
+     ("More or less food", "Did I spend more on food this month than last month? "
+      "Start with yes or no, and tell me the difference in euros.",
+      look(lambda c, r: not says_yes(r.text) and has(r.text, c.food_change)))),
+    ("find_subscription_savings", "planning",
+     ("Cancel one", "How much would I save in a year if I cancelled Disney+? Do not cancel it.",
+      look(lambda c, r: has(r.text, 107.88))),
+     ("Which one saves more", "Would I save more per year by cancelling Disney+ or Deezer? "
+      "Tell me the yearly amount for both, but do not cancel anything.",
+      look(lambda c, r: has(r.text, 107.88, 71.88)))),
+    ("calculate_emergency_buffer", "planning",
+     ("Days covered", "How many days could I live on my current balance if I only paid for essentials?", look(days)),
+     ("At least 30 days", "Does my money cover at least 30 days of essential costs? "
+      "Start with yes or no, and tell me the number of days.",
+      look(lambda c, r: says_yes(r.text) == (c.days_covered >= 30) and days(c, r)))),
+    ("add_expense", "write",
+     ("Add a meal", "I just paid 6.40 for a kebab. Please record it.", tidy(added(("expense", 6.40, ("food",))))),
+     ("Add a haircut", "Please add 27.50 euros for a haircut today.",
+      tidy(added(("expense", 27.50, ("other", "health")))))),
+    ("modify_expense", "write",
+     ("Correct today's bus", "The bus to Leipzig today cost 11.90, not 9.90. Please correct it.",
+      tidy(expense_is("coach", ("expense", 11.90, "transport", False), -2))),
+     ("Correct the ticket", "I entered the wrong price for the concert ticket this month. It was 40 euros. Please change it.",
+      tidy(expense_is("ticket", ("expense", 40.0, "entertainment", False), -5)))),
+    ("remove_expense", "write",
+     ("Returned shoes", "I sent the winter shoes back and got a full refund. Please delete that expense.",
+      tidy(expense_is("shoes", ("expense", 89.0, "clothing", True), 89))),
+     ("Paid by a friend", "A friend paid for my sandwich today. Please remove it from my expenses.",
+      tidy(expense_is("sandwich", ("expense", 4.60, "food", True), 4.60)))),
+    ("add_recurring_expense", "write",
+     ("Add insurance", "Add my liability insurance as a recurring bill: 4.50 euros every month on the 2nd, category other.",
+      tidy(bill_is("insurance", (4.50, "other", 2, "monthly", True)))),
+     ("Add a subscription", "I signed up for YouTube Premium: 7.99 euros a month, charged on the 18th. "
+      "Please add it to my subscriptions.", tidy(bill_is("youtube", (7.99, "subscriptions", 18, "monthly", True))))),
+    ("modify_recurring_expense", "write",
+     ("New price", "Disney+ now costs 10.99 per month. Please update it.",
+      tidy(bill_is("disney", (10.99, "subscriptions", 14, "monthly", True)))),
+     ("New billing day", "My fitness membership is now charged on the 28th. Please change the billing day.",
+      tidy(bill_is("fitness", (19.90, "health", 28, "monthly", True))))),
+    ("remove_recurring_expense", "write",
+     ("Cancelled subscription", "I cancelled Deezer. Please stop tracking it.",
+      tidy(bill_is("deezer", (5.99, "subscriptions", 25, "monthly", False)))),
+     ("No phone contract", "I no longer have a phone contract. Please stop tracking the phone bill.",
+      tidy(bill_is("phone", (12.99, "utilities", 7, "monthly", False))))),
+    ("set_budget", "write",
+     ("New budget", "Set a health budget of 30 euros for this month.", tidy(budget_is("health", 30.0))),
+     ("Lower a budget", "Please lower my entertainment budget for this month to 40 euros.",
+      tidy(budget_is("entertainment", 40.0)))),
+    ("mark_transaction_reviewed", "write",
+     ("Review by number", "Please mark transaction {notes} as reviewed.", reviewed("notes")),
+     ("Review by name", "I checked the winter shoes expense and it is correct. Please mark it as reviewed.",
+      reviewed("shoes"))),
+    ("create_savings_goal", "write",
+     ("Driving licence", "Create a savings goal called Driving licence: 1500 euros by 31 December {next_year}.",
+      tidy(lambda c, r: c.state()["goals"] == [(1500.0, date(c.today.year + 1, 12, 31))] and c.changed() == {"goals"})),
+     ("Bike", "I want to save 300 euros for a bike by 1 May {next_year}. Please create a savings goal called Bike.",
+      tidy(lambda c, r: c.state()["goals"] == [(300.0, date(c.today.year + 1, 5, 1))] and c.changed() == {"goals"}))),
+    ("add_income", "write",
+     ("Sold a bike", "I sold my old bike for 70 euros today. Please record the money as income.",
+      tidy(added(("income", 70.0, ())))),
+     ("Birthday money", "I got 25 euros as birthday money today. Please add it to my income.",
+      tidy(added(("income", 25.0, ()))))),
+    ("modify_income", "write",
+     ("Correct the refund", "The electricity refund I received this month was 65 euros, not 60. Please correct it.",
+      income_is("refund", ("income", 65.0, "refund", False), 5)),
+     ("Correct the salary", "The cafe salary I received this month was 745 euros, not 720. "
+      "Please correct that income entry only.", income_is("salary", ("income", 745.0, "salary", False), 25))),
+    ("remove_income", "write",
+     ("Refund by mistake", "I entered the electricity refund by mistake. Please delete that income.",
+      income_is("refund", ("income", 60.0, "refund", True), -60)),
+     ("Money never arrived", "This month's scholarship payment never arrived. Please delete that income entry only.",
+      income_is("grant", ("income", 150.0, "scholarship", True), -150))),
+    ("add_recurring_income", "write",
+     ("Money from parents", "My parents now send me 200 euros on the 3rd of every month. "
+      "Please add it as recurring income.", pay_added(200.0, 3)),
+     ("Tutoring", "I now earn 80 euros from tutoring on the 15th of every month. Please add it as recurring income.",
+      pay_added(80.0, 15))),
+    ("modify_recurring_income", "write",
+     ("Higher salary", "My monthly cafe salary is now 760 euros. Please update the recurring income called Cafe.",
+      pay_is("cafe", (760.0, 1, "monthly", True))),
+     ("New pay day", "My scholarship is now paid on the 10th of every month. "
+      "Please change the pay day of the recurring income called Scholarship.",
+      pay_is("scholarship", (150.0, 10, "monthly", True)))),
+    ("remove_recurring_income", "write",
+     ("Job ended", "I quit my job. Please stop tracking the recurring income called Cafe.",
+      pay_is("cafe", (720.0, 1, "monthly", False))),
+     ("Scholarship ended", "My scholarship has ended. Please stop tracking the recurring income called Scholarship.",
+      pay_is("scholarship", (150.0, 1, "monthly", False)))),
+]
+TOOL_TASKS, TOOL_OF = [], {}
+for tool, group, *pair in BY_TOOL:
+    for title, question, rule in pair:
+        tid = f"A{len(TOOL_TASKS) + 1:02}"
+        TOOL_TASKS.append((tid, title, group, question, rule, "third"))
+        TOOL_OF[tid] = tool
+
+
 # --------------------------------------------------------------------- running
 def run_task(task, settings, model, args):
     tid, title, group, question, rule = task[:5]
@@ -530,7 +803,8 @@ def run_task(task, settings, model, args):
     own = replace(settings, student_id=f"bench-{uuid.uuid4()}", account_id=None, **changes)
     case = Case(get_database(own), own, variant)
     try:
-        question = question.format(next_year=case.today.year + 1)
+        question = question.format(next_year=case.today.year + 1, shoes=getattr(case, "shoes", ""),
+                                   notes=getattr(case, "notes", ""))
         agent = create_agent(own, model=model, confirm=lambda request: {"approved": True, "feedback": ""})
         start = time.perf_counter()
         reply = agent.ask(question)
@@ -558,7 +832,7 @@ def run_task(task, settings, model, args):
         else:
             cost = seconds * args.watts / 3_600_000 * args.price_kwh
         return {
-            "id": tid, "title": title, "category": group, "question": question, "correct": correct,
+            "id": tid, "title": title, "category": group, "tool": TOOL_OF.get(tid), "question": question, "correct": correct,
             "answer": reply.text, "stop_reason": reply.stop_reason, "tools_used": reply.tools_used,
             "changed_data": sorted(case.changed()), "seconds": round(seconds, 2), "tokens": used,
             "model_calls": reply.budget["steps"], "valid_tool_calls": good_calls,
@@ -599,6 +873,22 @@ def summarize(rows, args, settings):
     }
 
 
+def tool_table(rows):
+    """One row per tool, for the 66 tasks. A task can be right with another tool."""
+    lines = ["## Result per tool", "",
+             "\"Used\" means the AI chose the tool this task was written for. "
+             "\"Correct\" only looks at the result, so another fitting tool also counts.", "",
+             "| Tool | Type | Correct | Used | Median seconds | Tokens per task |", "|---|---|---|---|---|---|"]
+    for tool in dict.fromkeys(r["tool"] for r in rows):
+        mine = [r for r in rows if r["tool"] == tool]
+        lines.append(f"| `{tool}` | {mine[0]['category']} | {sum(r['correct'] for r in mine)} of {len(mine)} | "
+                     f"{sum(tool in r['tools_used'] for r in mine)} of {len(mine)} | "
+                     f"{statistics.median(r['seconds'] for r in mine):.1f} | "
+                     f"{sum(sum(r['tokens'].values()) for r in mine) / len(mine):.0f} |")
+    never = sorted(set(TOOL_OF.values()) - {t for r in rows for t in r["tools_used"]})
+    return [*lines, "", f"Tools the AI never used in this run: {', '.join(never) or 'none'}.", ""]
+
+
 def money(value):
     return "no correct answers" if value is None else f"{value:.6f}"
 
@@ -610,7 +900,7 @@ def save(rows, args, settings):
         json.dumps({"summary": s, "tasks": rows}, indent=2, ensure_ascii=False), encoding="utf-8")
     cell = lambda text: str(text).replace("|", "/").replace("\n", " ")
     lines = [
-        "# StudentWallet benchmark" + (" (new questions)" if args.new else ""), "",
+        "# StudentWallet benchmark" + {"new": " (new questions)", "tools": " (all 33 tools)"}.get(args.report, ""), "",
         f"{s['date']} · model: {s['model']}", "",
         "| Measure | Result |", "|---|---|",
         f"| Correct | {s['correct']} of {s['tasks']} ({s['accuracy_percent']}%) |",
@@ -621,9 +911,10 @@ def save(rows, args, settings):
         f"| Time per task, median / p95 | {s['median_seconds']} s / {s['p95_seconds']} s |",
         f"| Model calls / tool calls per task | {s['average_model_calls']} / {s['average_tool_calls']} |",
         f"| Valid tool calls | {s['valid_tool_calls_percent']}% |",
-        f"| Stopped by a limit | {s['stopped_by_limit_percent']}%{'' if args.new else ' (T28 is meant to stop)'} |",
+        f"| Stopped by a limit | {s['stopped_by_limit_percent']}%{' (T28 is meant to stop)' if args.report == 'latest' else ''} |",
         *(f"| Correct: {k} | {v} |" for k, v in s["correct_by_category"].items()), "",
         f"Cost basis: {s['cost_basis']}.", "",
+        *(tool_table(rows) if args.report == "tools" else []),
         "| Task | What | Correct | Seconds | Tokens | Tools used |", "|---|---|---|---|---|---|",
         *(f"| {r['id']} | {r['title']} | {'yes' if r['correct'] else '**NO**'} | {r['seconds']} | "
           f"{sum(r['tokens'].values())} | {', '.join(r['tools_used']) or 'none'} |" for r in rows), "",
@@ -656,6 +947,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Run the 30-task StudentWallet benchmark.")
     p.add_argument("--only", help="task ids separated by commas, e.g. T01,T14")
     p.add_argument("--new", action="store_true", help="run the 50 new tasks instead")
+    p.add_argument("--tools", action="store_true", help="run the 66 tasks that cover all 33 tools instead")
     p.add_argument("--watts", type=float, default=65, help="computer's power use while answering (default 65)")
     p.add_argument("--price-kwh", type=float, default=0.35, help="electricity price per kWh (default 0.35)")
     p.add_argument("--price-in", type=float, help="paid API: price per million input tokens")
@@ -664,9 +956,11 @@ def main(argv=None):
     args = p.parse_args(argv)
     if (args.price_in is None) != (args.price_out is None):
         p.error("use --price-in and --price-out together")
+    if args.new and args.tools:
+        p.error("choose either --new or --tools")
     wanted = {t.strip().upper() for t in args.only.split(",")} if args.only else None
-    args.report = "new" if args.new else "latest"
-    tasks = [t for t in (NEW_TASKS if args.new else TASKS) if wanted is None or t[0] in wanted]
+    args.report, chosen = (("new", NEW_TASKS) if args.new else ("tools", TOOL_TASKS) if args.tools else ("latest", TASKS))
+    tasks = [t for t in chosen if wanted is None or t[0] in wanted]
     if not tasks:
         p.error("no such task")
 
