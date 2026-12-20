@@ -38,6 +38,23 @@ CREATE INDEX IF NOT EXISTS idx_bank_transactions_account_type_date
     ON bank_transactions (account_id, tx_type, occurred_on DESC)
     WHERE deleted_at IS NULL;
 
+-- One-time correction: earlier versions saved manual expenses without lowering
+-- bank_accounts.balance. Each existing account is corrected once, then flagged;
+-- new accounts start flagged because expenses now update the balance directly.
+ALTER TABLE bank_accounts
+    ADD COLUMN IF NOT EXISTS expenses_applied BOOLEAN NOT NULL DEFAULT FALSE;
+
+UPDATE bank_accounts a
+SET balance = a.balance - COALESCE((
+        SELECT SUM(t.amount) FROM bank_transactions t
+        WHERE t.account_id = a.id AND t.tx_type = 'expense'
+          AND t.record_source = 'manual' AND t.deleted_at IS NULL
+    ), 0),
+    expenses_applied = TRUE
+WHERE NOT a.expenses_applied;
+
+ALTER TABLE bank_accounts ALTER COLUMN expenses_applied SET DEFAULT TRUE;
+
 CREATE TABLE IF NOT EXISTS bank_recurring_expenses (
     id          BIGSERIAL      PRIMARY KEY,
     account_id  BIGINT         NOT NULL REFERENCES bank_accounts (id) ON DELETE CASCADE,

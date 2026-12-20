@@ -180,3 +180,4 @@ cython_debug/
 .cursorindexingignore
 *.gguf
 openai_api.env
+.env

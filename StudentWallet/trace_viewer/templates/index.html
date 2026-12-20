@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StudentWallet — Trace Viewer</title>
+  <style>
+    :root {
+      --bg: #0f172a; --panel: #1e293b; --panel-alt: #162032; --border: #334155;
+      --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e;
+      --warn: #f59e0b; --danger: #f87171;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+      font: 14px/1.45 var(--sans); }
+    .app { display: grid; grid-template-rows: auto 1fr; height: 100vh; }
+    header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+      justify-content: space-between; padding: 12px 18px; background: var(--panel);
+      border-bottom: 1px solid var(--border); }
+    h1 { margin: 0; font-size: 16px; }
+    .muted { color: var(--muted); font-size: 12px; }
+    main { display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: 0; }
+    nav { overflow-y: auto; border-right: 1px solid var(--border); background: var(--panel-alt); }
+    nav button { display: block; width: 100%; padding: 10px 16px; text-align: left;
+      font: inherit; color: inherit; background: none; border: 0;
+      border-bottom: 1px solid var(--border); cursor: pointer; }
+    nav button:hover { background: var(--panel); }
+    nav button[aria-current="true"] { background: var(--panel); box-shadow: inset 3px 0 var(--accent); }
+    button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    #turns { overflow-y: auto; padding: 18px; }
+    .turn { margin: 0 0 18px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+    .turn > header { display: block; border-radius: 8px 8px 0 0; background: none; }
+    .turn h2 { margin: 0 0 4px; font-size: 15px; overflow-wrap: anywhere; }
+    details { border-top: 1px solid var(--border); }
+    details:first-of-type { border-top: 0; }
+    summary { display: grid; grid-template-columns: 64px 120px minmax(0, 1fr) auto; gap: 10px;
+      padding: 8px 18px; cursor: pointer; list-style: none; }
+    summary::-webkit-details-marker { display: none; }
+    summary:hover { background: var(--panel-alt); }
+    .time, .cost { color: var(--muted); font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+    .kind { font-weight: 600; }
+    .kind.tool_call, .kind.tool_result { color: var(--accent); }
+    .kind.assistant_response { color: var(--ok); }
+    .bad, .kind.bad { color: var(--danger); }
+    .stopped { color: var(--warn); }
+    .text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    pre { margin: 0; padding: 10px 18px 14px; background: var(--panel-alt); font: 12px/1.5 var(--mono);
+      white-space: pre-wrap; overflow-wrap: anywhere; }
+    .empty { padding: 18px; color: var(--muted); }
+    @media (max-width: 760px) {
+      main { grid-template-columns: 1fr; grid-template-rows: 30vh 1fr; }
+      nav { border-right: 0; border-bottom: 1px solid var(--border); }
+      #turns { padding: 10px; }
+      summary { grid-template-columns: auto 1fr auto; padding: 8px 12px; }
+      summary .text { grid-column: 1 / -1; }
+    }
+  </style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>StudentWallet trace viewer</h1>
+    <span class="muted">Student {{ student_id }} · <span id="status" role="status">loading</span></span>
+  </header>
+  <main>
+    <nav id="sessions" aria-label="Sessions"></nav>
+    <section id="turns" aria-label="Requests"></section>
+  </main>
+</div>
+<script>
+  const LABELS = { user_query: "Question", model_output: "Model", tool_call: "Tool call",
+    tool_result: "Tool result", assistant_response: "Answer", budget: "Totals", error: "Error" };
+  const $ = (id) => document.getElementById(id);
+  const open = new Set();
+  let selected = null, lastSessions = "", lastTurns = "";
+
+  function node(tag, className, text) {
+    const n = document.createElement(tag);
+    if (className) n.className = className;
+    if (text !== undefined) n.textContent = text;  // textContent: traces are never run as HTML
+    return n;
+  }
+  const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+  function describe(event) {
+    const p = event.payload;
+    switch (event.type) {
+      case "model_output": {
+        const t = p.tokens ? `, ${p.tokens.input} in / ${p.tokens.output} out tokens` : "";
+        const what = { tool_calls: "asked for a tool", answer: "wrote an answer",
+          format_error: "wrote an invalid tool call" }[p.outcome] || p.outcome;
+        return `${what} in ${p.elapsed_s ?? "?"} s${t}`;
+      }
+      case "tool_call": return `${p.name} ${JSON.stringify(p.args)}`;
+      case "tool_result": return `${p.name}: ${p.content}`;
+      case "budget": return `${p.turn} credits, ${count(p.steps, "model call")}, ` +
+        `${count(p.writes, "write")}, ${p.turn_tokens ?? "?"} tokens`;
+      case "error": return `${p.type}: ${p.message}`;
+      default: return p.content ?? "";
+    }
+  }
+
+  function renderSessions(sessions) {
+    const list = $("sessions");
+    list.replaceChildren();
+    if (!sessions.length) list.append(node("p", "empty", "No sessions yet. Chat with the agent first."));
+    for (const s of sessions) {
+      const b = node("button");
+      b.type = "button";
+      b.setAttribute("aria-current", String(s.id === selected));
+      b.append(node("div", "", `Session ${s.id}`),
+        node("div", "muted", new Date(s.started_at).toLocaleString()),
+        node("div", "muted", `${count(s.turns, "request")} · ${s.cost} credits`));
+      if (s.errors) b.append(node("div", "bad", count(s.errors, "error")));
+      b.onclick = () => { selected = s.id; lastSessions = lastTurns = ""; refresh(); };
+      list.append(b);
+    }
+  }
+
+  function renderTurns(turns) {
+    const box = $("turns");
+    box.replaceChildren();
+    if (!turns.length) box.append(node("p", "empty", "Nothing was asked in this session."));
+    for (const t of turns) {
+      const card = node("article", "turn");
+      const head = node("header");
+      const meta = node("div", "muted",
+        `${new Date(t.started_at).toLocaleTimeString()} · ${t.duration_s} s · ${t.cost} credits · ${t.tokens} tokens · `);
+      const stop = t.stop_reason || "unknown";
+      meta.append(node("span", stop === "error" ? "bad" : stop === "budget" ? "stopped" : "",
+        { answered: "answered", budget: "stopped by a limit", error: "failed", unknown: "no final status" }[stop] || stop));
+      if (t.errors) meta.append(" · ", node("span", "bad", count(t.errors, "error")));
+      head.append(node("h2", "", t.question || "(no question recorded)"), meta);
+      card.append(head);
+      for (const e of t.events) {
+        if (e.type === "user_query") continue;
+        const bad = e.type === "error" || e.payload.is_error || e.payload.outcome === "format_error";
+        const d = node("details");
+        d.open = open.has(e.id);
+        d.ontoggle = () => d.open ? open.add(e.id) : open.delete(e.id);
+        const s = node("summary");
+        s.append(node("span", "time", `+${e.offset_s.toFixed(2)}s`),
+          node("span", `kind ${e.type}${bad ? " bad" : ""}`, LABELS[e.type] || e.type),
+          node("span", "text", describe(e)),
+          node("span", "cost", e.cost ? count(e.cost, "credit") : ""));
+        d.append(s, node("pre", "", JSON.stringify(e.payload, null, 2)));
+        card.append(d);
+      }
+      box.append(card);
+    }
+  }
+
+  async function getJson(url) {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`server returned ${res.status}`);
+    return res.json();
+  }
+
+  async function refresh() {
+    try {
+      const { sessions } = await getJson("/api/sessions");
+      if (selected === null && sessions.length) selected = sessions[0].id;
+      const current = JSON.stringify(sessions);
+      if (current !== lastSessions) { lastSessions = current; renderSessions(sessions); }
+      if (selected !== null) {
+        const wanted = selected;
+        const { turns } = await getJson(`/api/sessions/${wanted}`);
+        const text = JSON.stringify(turns);
+        if (wanted === selected && text !== lastTurns) { lastTurns = text; renderTurns(turns); }
+      }
+      $("status").textContent = "updates every 3 seconds";
+    } catch (err) {
+      $("status").textContent = `not connected (${err.message})`;
+    }
+  }
+  refresh();
+  setInterval(refresh, 3000);
+</script>
+</body>
+</html>

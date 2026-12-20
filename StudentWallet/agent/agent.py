@@ -118,7 +118,7 @@ class Agent:
             {"content": str(final)},
         )
         self.memory.log_event(
-            self.session_id, turn_id, EventType.BUDGET, dict(used)
+            self.session_id, turn_id, EventType.BUDGET, {**used, "stop_reason": stop}
         )
         return Reply(str(final), turn_id, stop, used, tools_used(ledger, turn_id))
 
@@ -129,6 +129,10 @@ class Agent:
     def facts(self, limit: int = 10) -> list[str]:
         """Return recently stored long-term facts for the current student."""
         return self.memory.facts(self.settings.student_id, limit=limit)
+
+    def forget(self, fact: str) -> None:
+        """Delete a fact of the current student."""
+        self.memory.forget(self.settings.student_id, fact)
 
     def close(self) -> None:
         if not self._closed:
@@ -248,6 +252,8 @@ def create_agent(
             "max_steps_per_turn": policy.max_steps_per_turn,
             "max_writes_per_turn": policy.max_writes_per_turn,
             "llm_call_cost": policy.llm_call_cost,
+            "max_tokens_per_turn": policy.max_tokens_per_turn,
+            "max_tokens_per_session": policy.max_tokens_per_session,
         },
     )
     thread_id = f"student-{settings.student_id}" if resume else f"session-{session_id}"

@@ -150,8 +150,19 @@ class LlamaCppChatModel:
         if not isinstance(content, str):
             content = _content_to_text(content)
 
+        # Keep the real token counts; hidden reasoning is included in them.
+        tokens = result.get("usage") or {}
+        prompt_tokens = int(tokens.get("prompt_tokens") or 0)
+        completion_tokens = int(tokens.get("completion_tokens") or 0)
         return AIMessage(
-            content=_strip_reasoning(content)
+            content=_strip_reasoning(content),
+            usage_metadata={
+                "input_tokens": prompt_tokens,
+                "output_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
+            }
+            if prompt_tokens
+            else None,
         )
 
     def load_chat_model(self) -> LlamaCppChatModel:

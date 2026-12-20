@@ -55,6 +55,7 @@ def add_expense(
         merchant=merchant,
         description=description,
         occurred_on=clean_date,
+        timezone=resolve_timezone(None, runtime),
     )
     return json.dumps(result)
 
@@ -69,7 +70,7 @@ def modify_expense(
     occurred_on: Optional[str] = None,
     runtime: ToolRuntime[Context] = None,
 ) -> str:
-    """Correct fields of an existing expense transaction after confirming target transaction_id.
+    """Correct an existing expense; needs its real transaction_id from retrieve_expenses.
 
     Args:
         transaction_id: Numeric ID of the expense transaction to modify.
@@ -104,7 +105,7 @@ def remove_expense(
     reason: str = "",
     runtime: ToolRuntime[Context] = None,
 ) -> str:
-    """Soft-delete (void) an incorrect recorded expense entry while preserving audit history.
+    """Void one incorrect or duplicate expense; needs its real transaction_id from retrieve_expenses.
 
     Args:
         transaction_id: Numeric ID of the expense transaction to void.
@@ -129,7 +130,7 @@ def add_recurring_expense(
     frequency: str = "monthly",
     runtime: ToolRuntime[Context] = None,
 ) -> str:
-    """Add a recurring bill or subscription with validated billing schedule.
+    """Add a new recurring bill or subscription; not for changing an existing one.
 
     Args:
         name: Descriptive name (e.g. 'Gym Membership').

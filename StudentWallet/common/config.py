@@ -100,7 +100,7 @@ class Settings:
 
     # Local GGUF model configuration (used by LlamaCppChatModel).
     chat_format: str | None = None
-    n_ctx: int = 4096
+    n_ctx: int = 8192
     n_gpu_layers: int = -1
     temperature: float = 0.1
     max_new_tokens: int = 1024
@@ -112,6 +112,8 @@ class Settings:
     max_steps_per_turn: int = 8
     max_writes_per_turn: int = 3
     llm_call_cost: int = 1
+    max_tokens_per_turn: int = 100_000
+    max_tokens_per_session: int = 1_000_000
     # read_tool_cost: int = 1
     # plan_tool_cost: int = 3
     # write_tool_cost: int = 5
@@ -169,7 +171,7 @@ class Settings:
             default_currency=currency,
             timezone=timezone_name,
             chat_format=os.getenv("CHAT_FORMAT", "").strip() or None,
-            n_ctx=_env_int("N_CTX", 4096, minimum=256),
+            n_ctx=_env_int("N_CTX", 8192, minimum=256),
             n_gpu_layers=n_gpu_layers,
             temperature=_env_float("TEMPERATURE", 0.1),
             max_new_tokens=_env_int("MAX_NEW_TOKENS", 1024, minimum=1),
@@ -179,6 +181,8 @@ class Settings:
             max_steps_per_turn=_env_int("MAX_STEPS_PER_TURN", 8, minimum=1),
             max_writes_per_turn=_env_int("MAX_WRITES_PER_TURN", 3, minimum=0),
             llm_call_cost=_env_int("LLM_CALL_COST", 1, minimum=0),
+            max_tokens_per_turn=_env_int("MAX_TOKENS_PER_TURN", 100_000, minimum=0),
+            max_tokens_per_session=_env_int("MAX_TOKENS_PER_SESSION", 1_000_000, minimum=0),
             # read_tool_cost=_env_int("READ_TOOL_COST", 1, minimum=0),
             # plan_tool_cost=_env_int("PLAN_TOOL_COST", 3, minimum=0),
             # write_tool_cost=_env_int("WRITE_TOOL_COST", 5, minimum=0),

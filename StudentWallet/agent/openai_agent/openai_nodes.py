@@ -16,6 +16,7 @@ from langchain_core.messages import (
     ToolMessage,
     trim_messages,
 )
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
@@ -25,14 +26,16 @@ from StudentWallet.agent.nodes import (
     EventCallback,
 )
 from StudentWallet.agent.openai_agent.openai_llm import OpenAIChatModel, _content_to_text
+from StudentWallet.agent.prompts import date_context
 from StudentWallet.agent.state import AgentState
+from StudentWallet.agent.untrusted_text import hide_instructions
 from StudentWallet.common.config import Context, Settings
 from StudentWallet.common.enum import (
     ActionType,
     EventType,
     validate_expense_category,
 )
-from StudentWallet.expansions.budget import BudgetExceeded, usage
+from StudentWallet.expansions.budget import BudgetExceeded, check_tokens, usage
 from StudentWallet.expansions.memory import PostgresLongTermMemory
 from StudentWallet.agent.openai_agent.openai_prompts import build_openai_system_prompt
 
@@ -63,6 +66,10 @@ class OpenAIAgentNodes(AgentNodes):
         # custom implementation in xml_parser.py
         self.bound_model = model.bind_tools(self.tools)
         self.counter = model.make_token_counter()
+        # Tool definitions are sent with every request and count as prompt tokens.
+        self.tool_schema_tokens = self.counter(
+            [SystemMessage(json.dumps([convert_to_openai_tool(t) for t in self.tools]))]
+        )
         self.system_prompt = build_openai_system_prompt(settings)
 
     # ================================ CALL MODEL ================================ #
@@ -110,9 +117,9 @@ class OpenAIAgentNodes(AgentNodes):
 
         facts = self._get_facts(state["turn_id"], context.student_id)
         memory_text = "\n\nRemembered facts:\n- " + "\n- ".join(facts) if facts else ""
-        today = datetime.now(ZoneInfo(self.settings.timezone)).strftime("%A %Y-%m-%d")
+        today = date_context(datetime.now(ZoneInfo(self.settings.timezone)), self.settings.timezone)
         system_message = SystemMessage(
-            f"{self.system_prompt}\n\nToday is {today} ({self.settings.timezone})."
+            f"{self.system_prompt}\n\n{today}"
             + memory_text
         )
 
@@ -153,19 +160,32 @@ class OpenAIAgentNodes(AgentNodes):
                 ],
             }
 
+        prompt = [
+            system_message,
+            *self._model_view(window, self.settings.tool_result_max_chars),
+        ]
+        prompt_tokens = self.counter(prompt) + self.tool_schema_tokens
+        try:
+            check_tokens(
+                state.get("ledger", []),
+                context.policy,
+                state["turn_id"],
+                context.session_id,
+                prompt_tokens + max_out,
+            )
+        except BudgetExceeded as error:
+            self._emit("budget_exceeded", {"scope": error.scope, "message": str(error)})
+            return self._stop_for_budget(context, state, error)
+
         step_num = (
             usage(state.get("ledger", []), state["turn_id"], context.session_id)["steps"]
             + 1
         )
         t0 = time.perf_counter()
         try:
-            response = self.bound_model.invoke(
-                [
-                    system_message,
-                    *self._model_view(window, self.settings.tool_result_max_chars),
-                ]
-            )
+            response = self.bound_model.invoke(prompt)
         except Exception as exc:
+            entries[0]["tokens"] = prompt_tokens
             elapsed_s = time.perf_counter() - t0
             self._emit(
                 "model_error",
@@ -190,6 +210,8 @@ class OpenAIAgentNodes(AgentNodes):
             }
 
         elapsed_s = time.perf_counter() - t0
+        tokens = self._token_usage(response, prompt_tokens)
+        entries[0]["tokens"] = tokens["input"] + tokens["output"]
         tool_calls = list(getattr(response, "tool_calls", None) or [])
         text = _content_to_text(response.content).strip()
 
@@ -212,6 +234,7 @@ class OpenAIAgentNodes(AgentNodes):
                     "tool_calls": [c["name"] for c in tool_calls],
                     "outcome": "tool_calls",
                     "elapsed_s": round(elapsed_s, 3),
+                    "tokens": tokens,
                 },
                 llm_cost,
             )
@@ -229,7 +252,7 @@ class OpenAIAgentNodes(AgentNodes):
             context,
             state,
             EventType.MODEL_OUTPUT,
-            {"content": text, "outcome": "answer", "elapsed_s": round(elapsed_s, 3)},
+            {"content": text, "outcome": "answer", "elapsed_s": round(elapsed_s, 3), "tokens": tokens},
             llm_cost,
         )
         return {
@@ -331,7 +354,7 @@ class OpenAIAgentNodes(AgentNodes):
                 {"name": call["name"], "args": call.get("args", {}), "error": reason},
             )
 
-        # OpenAI requires a ToolMessage for EVERY tool_call_id, including declined calls.
+        # OpenAI requires exactly one ToolMessage for EVERY tool_call_id, including declined calls.
         feedback_messages = (
             [
                 ToolMessage(
@@ -369,19 +392,6 @@ class OpenAIAgentNodes(AgentNodes):
                 ToolMessage(
                     json.dumps(
                         {
-                            "status": "declined",
-                            "message": "User declined this tool call. Do not execute it.",
-                        }
-                    ),
-                    tool_call_id=call["id"],
-                    name=call["name"],
-                )
-                for call in declined
-            ]
-            + [
-                ToolMessage(
-                    json.dumps(
-                        {
                             "status": "cancelled",
                             "message": "User cancelled this tool call. Accept politely and do not retry.",
                         }
@@ -407,21 +417,19 @@ class OpenAIAgentNodes(AgentNodes):
         visible: list[BaseMessage] = []
         for message in messages:
             if isinstance(message, ToolMessage):
-                body = str(message.content)
+                body = hide_instructions(str(message.content))
                 if len(body) > max_tool_chars:
                     body = (
                         body[:max_tool_chars]
                         + f"... [truncated; original length {len(body)}]"
                     )
-                    visible.append(
-                        ToolMessage(
-                            content=body,
-                            tool_call_id=message.tool_call_id,
-                            name=message.name,
-                        )
+                visible.append(
+                    ToolMessage(
+                        content=body,
+                        tool_call_id=message.tool_call_id,
+                        name=message.name,
                     )
-                else:
-                    visible.append(message)
+                )
             else:
                 visible.append(message)
         return visible

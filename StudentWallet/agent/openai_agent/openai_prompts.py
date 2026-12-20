@@ -1,5 +1,6 @@
 """System prompt builder for OpenAI native tool-calling path."""
 
+from StudentWallet.agent.prompts import LOOKUP_RULES
 from StudentWallet.common.config import Settings
 from StudentWallet.common.enum import EXPENSE_CATEGORIES
 
@@ -22,5 +23,6 @@ def build_openai_system_prompt(settings: Settings) -> str:
         "accordingly, and invoke the corrected tool call.\n"
         "6. If status is 'cancelled' (no user feedback), accept politely and do NOT retry.\n"
         "7. If status is 'validation_error', fix the invalid arguments and retry.\n"
-        "8. When no tool is needed, reply in plain text."
+        "8. When no tool is needed, reply in plain text.\n\n"
+        f"{LOOKUP_RULES}"
     )

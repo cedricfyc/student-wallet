@@ -6,11 +6,13 @@ WHY IT EXISTS
     enforced in Python BEFORE any model call or tool call executes, so the model
     cannot talk its way around it.
 
-THE FOUR LIMITS (configured in ``common/config.py`` via ``BudgetPolicy``)
+THE LIMITS (configured in ``common/config.py`` via ``BudgetPolicy``)
     turn_limit           credits per user query
     session_limit        credits per CLI/agent session
     max_steps_per_turn   model calls per user query (loop guard)
     max_writes_per_turn  write-tool calls per user query
+    max_tokens_per_turn     model tokens (prompt + reply) per user query, 0 = no limit
+    max_tokens_per_session  model tokens per CLI/agent session, 0 = no limit
 """
 
 from dataclasses import dataclass
@@ -25,7 +27,8 @@ class BudgetExceeded(Exception):
     """Raised when an action would exceed a configured budget limit.
 
     Attributes:
-        scope: Which limit was hit: ``"turn"``, ``"session"``, ``"steps"``, or ``"writes"``.
+        scope: Which limit was hit: ``"turn"``, ``"session"``, ``"steps"``, ``"writes"``,
+            ``"turn_tokens"``, or ``"session_tokens"``.
     """
 
     def __init__(self, scope: str, message: str) -> None:
@@ -42,6 +45,8 @@ class BudgetPolicy:
     max_steps_per_turn: int = 8
     max_writes_per_turn: int = 3
     llm_call_cost: int = 1
+    max_tokens_per_turn: int = 100_000
+    max_tokens_per_session: int = 1_000_000
 
     @classmethod
     def from_settings(cls, settings) -> "BudgetPolicy":
@@ -52,6 +57,8 @@ class BudgetPolicy:
             max_steps_per_turn=settings.max_steps_per_turn,
             max_writes_per_turn=settings.max_writes_per_turn,
             llm_call_cost=settings.llm_call_cost,
+            max_tokens_per_turn=settings.max_tokens_per_turn,
+            max_tokens_per_session=settings.max_tokens_per_session,
         )
 
 
@@ -64,6 +71,7 @@ class LedgerEntry(TypedDict):
     cost: int               # credits spent
     action_type: str        # "llm" | "read" | "plan" | "write"
     ts: str                 # UTC ISO-8601 timestamp (for debugging and audits)
+    tokens: int             # model tokens used (0 for tools)
 
 
 class Usage(TypedDict):
@@ -73,6 +81,8 @@ class Usage(TypedDict):
     session: int   # credits spent in this session
     steps: int     # model calls in this turn
     writes: int    # write-tool calls in this turn
+    turn_tokens: int     # model tokens used in this turn
+    session_tokens: int  # model tokens used in this session
 
 
 # ================================================================ reading state
@@ -85,6 +95,8 @@ def usage(ledger: list[LedgerEntry], turn_id: str, session_id: str) -> Usage:
         "session": sum(entry["cost"] for entry in in_session),
         "steps": sum(entry["action_type"] == ActionType.LLM.value for entry in in_turn),
         "writes": sum(entry["action_type"] == ActionType.WRITE.value for entry in in_turn),
+        "turn_tokens": sum(entry.get("tokens", 0) for entry in in_turn),
+        "session_tokens": sum(entry.get("tokens", 0) for entry in in_session),
     }
 
 
@@ -94,13 +106,18 @@ def remaining(
     turn_id: str,
     session_id: str,
 ) -> Usage:
-    """Return remaining credits, steps, and writes under ``policy``."""
+    """Return remaining credits, steps, writes, and tokens under ``policy``.
+
+    A token limit of 0 means "no limit" and is reported as 0 remaining.
+    """
     used = usage(ledger, turn_id, session_id)
     return {
         "turn": max(0, policy.turn_limit - used["turn"]),
         "session": max(0, policy.session_limit - used["session"]),
         "steps": max(0, policy.max_steps_per_turn - used["steps"]),
         "writes": max(0, policy.max_writes_per_turn - used["writes"]),
+        "turn_tokens": max(0, policy.max_tokens_per_turn - used["turn_tokens"]),
+        "session_tokens": max(0, policy.max_tokens_per_session - used["session_tokens"]),
     }
 
 
@@ -147,6 +164,31 @@ def _check(used: Usage, policy: BudgetPolicy, cost: int, action_type: ActionType
         )
 
 
+def check_tokens(
+    ledger: list[LedgerEntry],
+    policy: BudgetPolicy,
+    turn_id: str,
+    session_id: str,
+    needed: int,
+) -> None:
+    """Raise ``BudgetExceeded`` if a model call needing up to ``needed`` tokens may not run.
+
+    ``needed`` is the prompt size plus the longest allowed reply, so a call that
+    starts cannot push usage past the limit.
+    """
+    used = usage(ledger, turn_id, session_id)
+    for scope, label, limit in (
+        ("turn_tokens", "one request", policy.max_tokens_per_turn),
+        ("session_tokens", "this session", policy.max_tokens_per_session),
+    ):
+        if limit and used[scope] + needed > limit:
+            raise BudgetExceeded(
+                scope,
+                f"token limit for {label} reached ({used[scope]}/{limit} tokens used, "
+                f"next model call needs up to {needed})",
+            )
+
+
 def charge(
     ledger: list[LedgerEntry],
     policy: BudgetPolicy,
@@ -178,6 +220,7 @@ def charge(
                 "cost": cost,
                 "action_type": action_type.value,
                 "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "tokens": 0,  # filled in after the model replies
             }
         )
     return entries

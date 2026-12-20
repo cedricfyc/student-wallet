@@ -16,7 +16,10 @@ def _today(timezone: str) -> date:
 
 
 def _remaining_recurring_in_month(
-    recurring_items: list[dict[str, Any]], ref_date: date, month_end: date
+    recurring_items: list[dict[str, Any]],
+    ref_date: date,
+    month_end: date,
+    day_key: str = "billing_day",
 ) -> float:
     total = 0.0
     for item in recurring_items:
@@ -24,7 +27,7 @@ def _remaining_recurring_in_month(
             continue
         freq = item["frequency"]
         if freq == "monthly":
-            due_day = min(int(item["billing_day"]), month_end.day)
+            due_day = min(int(item[day_key]), month_end.day)
             due_date = date(month_end.year, month_end.month, due_day)
             if ref_date < due_date <= month_end:
                 total += float(item["amount"])
@@ -52,6 +55,28 @@ def _remaining_expected_income_in_month(
     return round(total, 2)
 
 
+def _recurring_already_paid(
+    entries: list[dict[str, Any]], recurring_items: list[dict[str, Any]]
+) -> dict[str, float]:
+    """Total per category of recorded expenses that are recurring bills.
+
+    Transactions are not linked to recurring items, so a bill is recognised by
+    equal category and amount. Each non-weekly item matches at most one expense.
+    Without this, one rent payment would be projected as daily spending.
+    """
+    paid: dict[str, float] = defaultdict(float)
+    unused = [(e["category"], round(float(e["amount"]), 2)) for e in entries]
+    for item in recurring_items:
+        key = (item["category"], round(float(item["amount"]), 2))
+        matches = unused.count(key)
+        if item["frequency"] != "weekly":
+            matches = min(matches, 1)
+        for _ in range(matches):
+            unused.remove(key)
+            paid[key[0]] += key[1]
+    return {cat: round(total, 2) for cat, total in paid.items()}
+
+
 class FinanceService:
     """Owns daily discretionary spending limit and emergency buffer calculations."""
 
@@ -71,8 +96,11 @@ class FinanceService:
         month_start, month_end = _month_bounds(period)
         days_remaining = max(1, (month_end - ref_date).days + 1)
 
-        bal = self._bank.get_account_balance(student_id, account_id, timezone=timezone)
+        bal = self._bank.get_account_balance(
+            student_id, account_id, as_of=as_of, timezone=timezone
+        )
         rec = self._bank.get_recurring_expenses(student_id, account_id, status="active")
+        rec_inc = self._bank.get_recurring_income(student_id, account_id)
         inc = self._bank.get_income(
             student_id, account_id, date_from=month_start.isoformat(), date_to=ref_date.isoformat(), timezone=timezone
         )
@@ -80,8 +108,14 @@ class FinanceService:
         upcoming_bills = _remaining_recurring_in_month(
             rec["recurring_expenses"], ref_date, month_end
         )
-        upcoming_income = _remaining_expected_income_in_month(
-            inc["expected_deposits"], ref_date, month_end
+        upcoming_income = round(
+            _remaining_expected_income_in_month(
+                inc["expected_deposits"], ref_date, month_end
+            )
+            + _remaining_recurring_in_month(
+                rec_inc["recurring_income"], ref_date, month_end, "pay_day"
+            ),
+            2,
         )
         discretionary_pool = round(
             bal["available_balance"] + upcoming_income - upcoming_bills, 2
@@ -154,26 +188,42 @@ class ForecastService:
         timezone: str = "Europe/Berlin",
     ) -> dict[str, Any]:
         today = _today(timezone)
-        target_period = period or today.strftime("%Y-%m")
+        current_period = today.strftime("%Y-%m")
+        target_period = period or current_period
+        if target_period != current_period:
+            raise ValueError(
+                f"Balance forecasts are only available for the current month ({current_period})."
+            )
         month_start, month_end = _month_bounds(target_period)
-        ref_date = min(today, month_end)
+        ref_date = today
         days_elapsed = max(1, (ref_date - month_start).days + 1)
         days_remaining = max(0, (month_end - ref_date).days)
 
         bal = self._bank.get_account_balance(student_id, account_id, timezone=timezone)
-        spent_mtd = self._bank.get_expenses(
+        spent = self._bank.get_expenses(
             student_id, account_id, date_from=month_start.isoformat(), date_to=ref_date.isoformat(), limit=500
-        )["total_expenses"]
+        )
+        spent_mtd = spent["total_expenses"]
         rec = self._bank.get_recurring_expenses(student_id, account_id, status="active")
+        rec_inc = self._bank.get_recurring_income(student_id, account_id)
         inc = self._bank.get_income(
             student_id, account_id, date_from=month_start.isoformat(), date_to=ref_date.isoformat(), timezone=timezone
         )
 
         # Separate non-recurring daily pace from known upcoming bills.
-        daily_variable_pace = round(spent_mtd / days_elapsed, 2)
+        bills_paid = sum(
+            _recurring_already_paid(spent["entries"], rec["recurring_expenses"]).values()
+        )
+        daily_variable_pace = round((spent_mtd - bills_paid) / days_elapsed, 2)
         projected_variable_remaining = round(daily_variable_pace * days_remaining, 2)
         upcoming_bills = _remaining_recurring_in_month(rec["recurring_expenses"], ref_date, month_end)
-        upcoming_income = _remaining_expected_income_in_month(inc["expected_deposits"], ref_date, month_end)
+        upcoming_income = round(
+            _remaining_expected_income_in_month(inc["expected_deposits"], ref_date, month_end)
+            + _remaining_recurring_in_month(
+                rec_inc["recurring_income"], ref_date, month_end, "pay_day"
+            ),
+            2,
+        )
 
         projected_eom = round(
             bal["available_balance"] + upcoming_income - upcoming_bills - projected_variable_remaining,
@@ -212,6 +262,19 @@ class ForecastService:
         status = self._bank.get_budget_status(
             student_id, account_id, period=target_period, timezone=timezone
         )
+        recurring = self._bank.get_recurring_expenses(
+            student_id, account_id, status="active"
+        )["recurring_expenses"]
+        entries = self._bank.get_expenses(
+            student_id,
+            account_id,
+            date_from=month_start.isoformat(),
+            date_to=month_end.isoformat(),
+            limit=500,
+        )["entries"]
+        bills_paid = _recurring_already_paid(entries, recurring)
+        ref_date = min(today, month_end)
+
         alerts = []
         for row in status["categories"]:
             if category and row["category"] != category:
@@ -220,7 +283,14 @@ class ForecastService:
             actual = row["actual"]
             if budgeted <= 0:
                 continue
-            projected = round((actual / days_elapsed) * days_in_month, 2)
+            paid = bills_paid.get(row["category"], 0.0)
+            upcoming = _remaining_recurring_in_month(
+                [r for r in recurring if r["category"] == row["category"]], ref_date, month_end
+            )
+            # Bills count once; only the remaining spending is extrapolated.
+            projected = round(
+                paid + upcoming + ((actual - paid) / days_elapsed) * days_in_month, 2
+            )
             overrun = round(projected - budgeted, 2)
             if overrun > 0:
                 alerts.append(
@@ -381,9 +451,12 @@ class SubscriptionRulesService:
                             {
                                 **item,
                                 "flag": "multiple_in_category",
-                                "potential_monthly_saving": item["amount"]
-                                if item["frequency"] == "monthly"
-                                else round(item["amount"] / 12.0, 2),
+                                "potential_monthly_saving": round(
+                                    SimulatedBank._monthly_equivalent(
+                                        item["amount"], item["frequency"]
+                                    ),
+                                    2,
+                                ),
                             }
                         )
 
@@ -395,11 +468,15 @@ class SubscriptionRulesService:
                     {
                         **item,
                         "flag": "discretionary_subscription",
-                        "potential_monthly_saving": item["amount"]
-                        if item["frequency"] == "monthly"
-                        else round(item["amount"] / 12.0, 2),
+                        "potential_monthly_saving": round(
+                            SimulatedBank._monthly_equivalent(item["amount"], item["frequency"]), 2
+                        ),
                     }
                 )
+
+        for item in candidates:
+            yearly = item["amount"] * {"weekly": 52, "monthly": 12, "yearly": 1}[item["frequency"]]
+            item["potential_annual_saving"] = round(yearly, 2)
 
         potential_monthly = round(sum(c["potential_monthly_saving"] for c in candidates), 2)
         return {

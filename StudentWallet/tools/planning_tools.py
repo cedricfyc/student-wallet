@@ -57,7 +57,7 @@ def forecast_end_of_month_balance(
     """Forecast projected cash balance at month end using current pace and recurring items.
 
     Args:
-        period: Optional month in 'YYYY-MM' format; defaults to current month.
+        period: Optional; only the current month ('YYYY-MM') is supported.
         timezone: Optional IANA timezone (defaults to Europe/Berlin).
     """
     tz = resolve_timezone(timezone, runtime)
@@ -142,7 +142,7 @@ def simulate_budget_scenario(
     Args:
         category_deltas: JSON dict of category to signed change (e.g. {"food": -40, "transport": 15}).
         income_delta: Signed monthly income adjustment (default 0.0).
-        period: Optional month in 'YYYY-MM' format; defaults to current month.
+        period: Optional; only the current month ('YYYY-MM') is supported.
         timezone: Optional IANA timezone (defaults to Europe/Berlin).
     """
     clean_deltas = {
@@ -175,7 +175,7 @@ def compare_monthly_spending(
 
     Args:
         current_period: Optional current month ('YYYY-MM'); defaults to this month.
-        previous_period: Optional comparison month ('YYYY-MM'); defaults to previous month.
+        previous_period: Leave out to compare with last month; only set it ('YYYY-MM') if the user names another month.
         category: Optional category filter from valid expense categories.
         timezone: Optional IANA timezone (defaults to Europe/Berlin).
     """
@@ -201,7 +201,7 @@ def find_subscription_savings(
     timezone: Optional[str] = None,
     runtime: ToolRuntime[Context] = None,
 ) -> str:
-    """Identify duplicate or discretionary subscriptions that could be cancelled after user confirmation.
+    """Show each subscription with its price and what cancelling it would save per month and per year (cancels nothing).
 
     Args:
         lookback_days: Past days window to analyze (default 90).

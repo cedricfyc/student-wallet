@@ -28,7 +28,7 @@ and full SQL audit logging.
                  |  2. Charge 1 LLM step against budget   |
                  |  3. Inject today's date + memory facts |
                  |  4. Trim messages to fit N_CTX window  |
-                 |  5. Invoke local GGUF (or demo) model  |
+                 |  5. Check tokens, invoke the model     |
                  |  6. Parse XML <function> tool calls    |
                  +----------------------------------------+
                     |                 |                 |
@@ -62,7 +62,7 @@ and full SQL audit logging.
 
 ### Core Design Principles
 
-- **Separation of Concerns**: The LangGraph workflow (`agent/`) contains **no financial SQL**. Domain queries live inside `@agent_tool`-decorated functions (`tools/`), while audit logs and checkpoints are managed by `tools/memory.py` and LangGraph's checkpointer.
+- **Separation of Concerns**: The LangGraph workflow (`agent/`) contains **no financial SQL**. Domain queries live inside `@agent_tool`-decorated functions (`tools/`), while audit logs and checkpoints are managed by `expansions/memory.py` and LangGraph's checkpointer.
 - **Trusted Runtime Context (`Context`)**: Sensitive scope values (`student_id`, `account_id`, database settings, `BudgetPolicy`) are injected via `Runtime[Context]` / `ToolRuntime[Context]` and hidden from the LLM's tool schema so the model cannot spoof another student's account.
 - **Small-Model XML Protocol**: Uses a compact `<function name="..."><param name="...">...</param></function>` format parsed by `tools/xml_parser.py` (with automatic retry on malformed XML) so small quantized GGUF models do not depend on fragile native tool-calling templates.
 - **Hard Python Guardrails**: Action credits, step/write ceilings (`expansions/budget.py`), and human approval pauses (`interrupt()` in `agent/nodes.py`) execute in Python before any LLM or tool runs.
@@ -75,12 +75,13 @@ and full SQL audit logging.
 2. **Model Node (`AgentNodes.call_model_node`)**:
    - Audit-logs any newly produced trailing `ToolMessage`s as `tool_result`.
    - Charges `policy.llm_call_cost` (default `1`) and checks `max_steps_per_turn`, `turn_limit`, and `session_limit`.
+   - Stops before the model runs if the prompt plus the longest reply would pass `MAX_TOKENS_PER_TURN` or `MAX_TOKENS_PER_SESSION`.
    - Injects today's date in `settings.timezone` (recomputed per call because resumed threads can span days) and up to 10 recent student facts from `agent_facts`.
    - Trims older history with `trim_messages(..., strategy="last", start_on="human")` to fit `N_CTX - MAX_NEW_TOKENS - system_tokens` (requiring at least 128 tokens of headroom) and truncates tool outputs sent to the LLM to `TOOL_RESULT_MAX_CHARS` (full outputs stay in the checkpoint).
    - Routes valid `<function>` calls to `gate`, malformed XML back to `call_model` with a format hint (`stop_reason="retry"`), or plain answers to `END`.
 3. **Approval & Budget Gate (`AgentNodes.gate_node`)**:
    - Dry-runs the budget check on the entire proposed batch before prompting the user.
-   - Calls `interrupt({"tool", "args", "kind", "cost"})` for every tool marked `confirm=True`; the caller (`cli.py` or `web/app.py`) supplies `True`/`False` and resumes via `Command(resume=allowed)`.
+   - Calls `interrupt({"tool", "args", "kind", "cost"})` for every tool marked `confirm=True`; the caller (`cli_app/cli.py` or `web_app/app.py`) supplies `True`/`False` and resumes via `Command(resume=allowed)`.
    - Keeps everything before `interrupt()` side-effect-free so LangGraph's replay on resume never double-logs or double-charges.
    - Declined calls cost `0` credits and return a `{"status": "cancelled", ...}` `ToolMessage`. Approved calls are charged to `AgentState["ledger"]` and logged as `tool_call`.
 4. **Parallel Tool Execution (`agent/routing.py` + `ToolNode`)**:
@@ -92,74 +93,61 @@ and full SQL audit logging.
 ## Project Structure
 
 ```text
+.env.example                           # Settings template, copy to .env
+README.md
 StudentWallet/
-├── __init__.py                        # Public package exports
-├── __main__.py                        # CLI entrypoint (`python -m StudentWallet`)
-├── cli.py                             # Interactive terminal CLI
-├── README.md                          # Project documentation
+├── __main__.py                        # Terminal entrypoint (`python -m StudentWallet`)
 ├── requirements.txt                   # Python dependencies
-├── .env.example                       # Environment variable template
 ├── agent/
-│   ├── __init__.py
 │   ├── agent.py                       # Agent facade, Reply dataclass, create_agent()
 │   ├── graph.py                       # StateGraph assembly (call_model <-> gate -> tools)
-│   ├── llm.py                         # LlamaCppChatModel wrapper & tokenizer-backed token counter
+│   ├── llm.py                         # Local GGUF model wrapper & token counter
 │   ├── nodes.py                       # AgentNodes: call_model_node, gate_node, tool_node
 │   ├── prompts.py                     # XML tool-calling system prompt builder
 │   ├── routing.py                     # Conditional routers & parallel Send fan-out
-│   └── state.py                       # AgentState (messages, turn_id, stop_reason, approved, ledger)
+│   ├── state.py                       # AgentState
+│   └── openai_agent/                  # Same agent using OpenAI native tool calling
+├── cli_app/cli.py                     # Interactive terminal chat
 ├── common/
-│   ├── __init__.py
-│   ├── config.py                      # Settings (from env/.env) & immutable Runtime Context
-│   └── enum.py                        # EventType, ActionType, ToolKind, default_cost
+│   ├── config.py                      # Settings (from .env) & runtime Context
+│   ├── enum.py                        # EventType, ActionType, ToolKind, categories
+│   └── openai_config.py               # Settings for the OpenAI option
 ├── db/
-│   └── schema.sql                     # PostgreSQL DDL for agent_sessions, agent_events, agent_facts
+│   ├── bank_schema.sql                # Simulated bank tables
+│   └── schema.sql                     # Agent sessions, events and facts
 ├── expansions/
-│   ├── __init__.py
-│   ├── README.md                      # Notes on budget & database expansions
-│   ├── budget.py                      # BudgetPolicy, LedgerEntry, Usage, charge(), usage(), remaining()
-│   └── postgresql_database.py         # psycopg_pool ConnectionPool wrapper & get_database()
-├── tools/
-│   ├── __init__.py                    # Exports ALL_TOOLS, register_tools(), decorator, parser, memory
-│   ├── agent_tool.py                  # @agent_tool decorator & compact prompt renderer
-│   ├── example_tools.py               # Built-in demo wallet tools & PostgreSQL tool templates
-│   ├── memory.py                      # LongTermMemory protocol, Postgres & InMemory backends
-│   ├── regex_expressions.py           # Compiled XML & <think> regexes
-│   └── xml_parser.py                  # parse_tool_calls(), strip_thinking(), scalar coercion
-├── web/
-│   ├── __init__.py
-│   ├── __main__.py                    # Web GUI entrypoint (`python -m StudentWallet.web`)
-│   ├── app.py                         # Flask API + human-in-the-loop interrupt bridge
-│   └── templates/
-│       └── index.html                 # Browser chat, approval banner & live telemetry UI
-└── tests/
-    ├── __init__.py
-    └── test_student_wallet.py         # Offline unit & integration test suite
+│   ├── bank_simulation.py             # Simulated bank: balance, expenses, income, budgets
+│   ├── budget.py                      # Credit, step, write and token limits
+│   ├── finance_services.py            # Forecasts, spending limits, scenarios
+│   ├── memory.py                      # Event log and remembered facts
+│   └── postgresql_database.py         # Connection pool
+├── tools/                             # 33 agent tools, decorator and XML parser
+├── web_app/                           # Chat page (`python -m StudentWallet.web_app`)
+├── trace_viewer/                      # Step viewer (`python -m StudentWallet.trace_viewer`)
+└── tests/test_student_wallet.py       # Tests against PostgreSQL
 ```
 
 ---
 
 ## Setup & Installation
 
-Run from the parent directory containing `StudentWallet/`:
+You need Python 3.11+, PostgreSQL, and a `.gguf` model (or an OpenAI API key).
+Run from the repository folder, the one containing `StudentWallet/`:
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r StudentWallet/requirements.txt
-cp StudentWallet/.env.example .env
-```
-
-Optional PostgreSQL setup (when `DATABASE_URL` is omitted, StudentWallet falls back to
-`InMemorySaver` and `InMemoryLongTermMemory`):
-
-```bash
+pip install llama-cpp-python       # only for LLM_PROVIDER=local; GPU use needs a matching build
 createdb student_wallet
+cp .env.example .env               # then fill in your own values
 ```
 
-When `DATABASE_URL` is configured, `create_agent(..., init_schema=True)` automatically:
-1. Executes `StudentWallet/db/schema.sql` (`agent_sessions`, `agent_events`, `agent_facts`).
-2. Calls `PostgresSaver.setup()` to create LangGraph's checkpoint tables.
+On start, `create_agent()` creates or updates all tables in `db/` automatically.
+
+**Upgrading an existing database:** earlier versions saved manual expenses without lowering
+the account balance. The first start subtracts those expenses from each account once. Back up
+the database first, and check the balance if you had already corrected it by hand.
 
 ---
 
@@ -167,22 +155,26 @@ When `DATABASE_URL` is configured, `create_agent(..., init_schema=True)` automat
 
 | Variable | Required | Default | Description |
 | :--- | :---: | :--- | :--- |
-| `STUDENT_ID` | **Yes** (or demo UI) | — | Authenticated student scope for sessions, threads, facts, and tools. |
-| `DATABASE_URL` | No | `None` | PostgreSQL connection URI (`postgresql://user:pass@localhost:5432/student_wallet`). |
-| `MODEL_PATH` | Conditional | `None` | Path to local `.gguf` model file (optional in Flask web demo mode). |
+| `STUDENT_ID` | **Yes** | — | Authenticated student scope for sessions, threads, facts, and tools. |
+| `DATABASE_URL` | **Yes** | — | PostgreSQL connection URI (`postgresql://user:pass@localhost:5432/student_wallet`). |
+| `MODEL_PATH` | If local | `None` | Path to local `.gguf` model file. |
+| `LLM_PROVIDER` | No | `local` | `local` (GGUF file) or `openai`. |
+| `OPENAI_ENV_FILE` | No | `openai_api.env` | File holding `OPENAI_API_KEY` and other OpenAI settings. |
 | `ACCOUNT_ID` | No | `None` | Optional positive integer account ID injected via `runtime.context.account_id`. |
 | `DEFAULT_CURRENCY` | No | `EUR` | 3-letter ISO 4217 currency code. |
 | `TIMEZONE` | No | `UTC` | IANA timezone (e.g. `Europe/Berlin`) used for per-call date injection. |
 | `CHAT_FORMAT` | No | `None` | Optional `llama.cpp` chat template override. |
-| `N_CTX` | No | `4096` | Context window in tokens (`>= 256`). |
+| `N_CTX` | No | `8192` | Context window in tokens. The tool list alone needs several thousand. |
 | `N_GPU_LAYERS` | No | `-1` | GPU layers (`-1` = all, `0` = CPU only). |
 | `TEMPERATURE` | No | `0.1` | Sampling temperature (`>= 0.0`). |
-| `MAX_NEW_TOKENS` | No | `512` | Max tokens generated per call (`>= 1`). |
+| `MAX_NEW_TOKENS` | No | `1024` | Max tokens generated per call (`>= 1`). |
 | `TOOL_RESULT_MAX_CHARS` | No | `4000` | Truncation ceiling for tool outputs shown to the model (`>= 100`). |
 | `TURN_BUDGET` | No | `30` | Max action credits per user turn. |
 | `SESSION_BUDGET` | No | `300` | Max action credits per session. |
 | `MAX_STEPS_PER_TURN` | No | `8` | Max LLM calls per user turn (loop guard). |
 | `MAX_WRITES_PER_TURN` | No | `3` | Max `WRITE` tool executions per user turn. |
+| `MAX_TOKENS_PER_TURN` | No | `100000` | Max model tokens (prompt + reply) per user turn; `0` = no limit. |
+| `MAX_TOKENS_PER_SESSION` | No | `1000000` | Max model tokens per session; `0` = no limit. |
 | `LLM_CALL_COST` | No | `1` | Credit cost per LLM invocation. |
 | `READ_TOOL_COST` | No | `1` | Credit cost per read tool call. |
 | `PLAN_TOOL_COST` | No | `3` | Credit cost per plan tool call. |
@@ -202,7 +194,7 @@ The default action values are list below. They can however be set according to t
 | `ToolKind.WRITE` | `5` | Recommended `True` | Insert/update/delete financial records |
 
 PostgreSQL persistence tables:
-- **LangGraph Checkpointer (`PostgresSaver`)**: `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`, `checkpoint_migrations` — stores `AgentState` (`messages` + `ledger`) keyed by `thread_id` (`student-<student_id>` when `resume=True`, or `session-<session_id>` when `resume=False`).
+- **Simulated bank (`db/bank_schema.sql`)**: accounts, transactions, recurring items, budgets, savings goals and their audit log.
 - **Agent Audit & Facts (`db/schema.sql`)**:
   - `agent_sessions(id, student_id, budget_policy, started_at, ended_at)`
   - `agent_events(id, session_id, turn_id, event_type, payload, cost, created_at)`
@@ -211,6 +203,8 @@ PostgreSQL persistence tables:
 ---
 
 ## Decorating & Registering Your Finance Tools
+
+The 33 built-in tools are complete. This shortened example shows the pattern for adding your own.
 
 Apply `@agent_tool` from `StudentWallet.tools` to each existing finance function, include a
 Google-style `Args:` docstring for model-visible parameters, and accept
@@ -224,7 +218,7 @@ from langgraph.prebuilt import ToolRuntime
 from StudentWallet.common.config import Context
 from StudentWallet.common.enum import ToolKind
 from StudentWallet.expansions.postgresql_database import get_database
-from StudentWallet.tools import agent_tool, register_tools
+from StudentWallet.tools.agent_tool import agent_tool
 
 
 @agent_tool(ToolKind.READ)
@@ -262,32 +256,28 @@ def add_expense(
     return json.dumps({"status": "ok", "amount": amount, "category": category})
 
 
-# Register globally for create_agent() / CLI / Flask GUI defaults:
-register_tools(retrieve_todays_expenses, add_expense)
+# Then import the function in tools/tool_collection.py and add it to ALL_TOOLS.
 ```
 
 ---
 
 ## Running the Agent (Web GUI, CLI & Python API)
 
-Ensure the folder is named `StudentWallet` and run commands from its **parent** directory:
+Keep the folder name `StudentWallet` and run commands from the repository folder:
 
 ### 1. Local Flask Web GUI (Recommended for Testing)
 
 ```bash
 python -m StudentWallet.web_app
-# Open [http://127.0.0.1:5000](http://127.0.0.1:5000) in your browser
+# Open http://127.0.0.1:5000 in your browser
 ```
 
-- If `MODEL_PATH` or `ALL_TOOLS` are not configured yet, the web app automatically activates a **rule-based demo model** and **demo wallet tools** (`tools/example_tools.py`) so you can immediately test tool calls, confirmation interrupts (`Approve` / `Decline`), budget telemetry, long-term student facts, and the audit event log.
-- Pass `--strict` (`python -m StudentWallet.web --strict`) to require a real `MODEL_PATH` and registered tools, or `--resume` to continue a persistent student thread.
+Both a database and a model are required. Use `--port` to change the port.
 
 ### 2. Interactive Terminal CLI
 
 ```bash
 python -m StudentWallet
-# Or resume persistent thread:
-python -m StudentWallet --resume
 ```
 
 Built-in CLI commands: `/facts`, `/remember <fact>`, `/quit` (or `/exit`).
@@ -295,11 +285,12 @@ Built-in CLI commands: `/facts`, `/remember <fact>`, `/quit` (or `/exit`).
 ### 3. Python API
 
 ```python
-from StudentWallet import Settings, create_agent
-from StudentWallet.cli import cli_confirm
+from StudentWallet.agent.agent import create_agent
+from StudentWallet.cli_app.cli import cli_confirm
+from StudentWallet.common.config import Settings
 
 settings = Settings.from_env()
-with create_agent(settings, tools=my_tools, confirm=cli_confirm, resume=True) as agent:
+with create_agent(settings, confirm=cli_confirm) as agent:
     agent.remember("Monthly food budget is 250 EUR")
     reply = agent.ask("I spent 12.50 on lunch today")
     print(reply.text, reply.stop_reason, reply.budget, reply.tools_used)
@@ -307,10 +298,28 @@ with create_agent(settings, tools=my_tools, confirm=cli_confirm, resume=True) as
 
 > By default, `create_agent()` uses `confirm=deny_all`, which blocks any tool marked `confirm=True` until a real confirmation hook is provided.
 
+### 4. Trace Viewer
+
+```bash
+python -m StudentWallet.trace_viewer
+# Open http://127.0.0.1:5001 in your browser
+```
+
+Run it in a second terminal. It shows every session and request of `STUDENT_ID`: model calls,
+tool calls and results, errors, time, credits and tokens. It is read-only and needs the database
+but no model. It has no login, so keep it on your own computer.
+
+Chat history lives in memory and ends with the program. The event log, remembered facts and
+financial data stay in PostgreSQL.
+
 ---
 
 ## Running Tests
 
+The tests use a scripted model and a separate, empty PostgreSQL database:
+
 ```bash
-python -m unittest discover -s StudentWallet/tests -v
+createdb student_wallet_test
+export TEST_DATABASE_URL=postgresql://USER:PASSWORD@localhost:5432/student_wallet_test
+python -m unittest discover -s StudentWallet/tests -t . -v
 ```

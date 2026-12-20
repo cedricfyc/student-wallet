@@ -96,6 +96,7 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"  [status={reply.stop_reason} | tools={tools_str} | "
                 f"turn={reply.budget['turn']}/{agent.policy.turn_limit} | "
-                f"session={reply.budget['session']}/{agent.policy.session_limit}]\n"
+                f"session={reply.budget['session']}/{agent.policy.session_limit} | "
+                f"tokens={reply.budget['turn_tokens']}]\n"
             )
     return 0
