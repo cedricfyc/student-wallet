@@ -246,57 +246,33 @@ flowchart LR
     T --> V([Developer])
 ```
 
-### The GUI
+## GUI and Trace Viewer
 
-| Part of the page | What it shows |
-| :--- | :--- |
-| **Chat** | Questions and answers, with tools used, credits, model calls and writes |
-| **Approval box** | The tool and the exact values the AI wants to save |
-| **Action Budget** | Credits, model calls, writes and tokens used, compared with their limits |
-| **Remembered Facts** | Facts kept for later chats; the student can add or delete them |
-| **Registered Tools** | All 33 tools with type, cost and whether they need approval |
-| **Recent Audit Events** | The latest recorded steps of this chat |
+StudentWallet has two **Flask** web pages that share one PostgreSQL database. In the GUI the student
+*talks to* the agent; in the trace viewer we *check* what the agent did.
 
-When the AI wants to change data, the agent pauses until the student decides:
+| | GUI | Trace viewer |
+| :--- | :--- | :--- |
+| **Purpose** | Chat, approve or decline changes | See the steps behind each answer |
+| **Address** | `http://127.0.0.1:5000` | `http://127.0.0.1:5001` |
+| **Needs the AI model** | Yes | No, only the database |
+| **Can change money** | Only after approval | No, it only shows data |
 
-| The student clicks | What happens |
-| :--- | :--- |
-| **Approve** | The tool runs and the change is saved |
-| **Decline → Modify & Retry** | The student writes what is wrong; the AI's corrected change needs approval again |
-| **Decline → Cancel Tool Call** | Nothing is saved |
+**Approval:** before a change is saved, the GUI shows the exact values. The student can **approve**
+it, ask for a **correction**, or **cancel** it.
 
-### The trace viewer
-
-The left side lists the chat sessions. The right side shows one card per question with its time,
-credits, tokens and final status. Clicking a step opens its full data.
-
-| Step | Meaning |
-| :--- | :--- |
-| **Model** | The AI asked for a tool or wrote an answer |
-| **Tool call** | A tool was allowed to run, with its values |
-| **Tool result** | What came back: data, a saved change, a cancellation or an error |
-| **Answer** | The text shown to the student |
-| **Totals** | Credits, model calls, writes and tokens for the question |
-| **Error** | Something failed; shown in red |
-
-**Why we need it:** the AI could write "Saved" without saving anything. The trace shows whether a
-tool really ran and what it returned.
-
-### Demo
-
-Start with an empty account (balance 0).
+**Demo** (starting from an empty account):
 
 | Type in the GUI | Then | Balance (EUR) | Trace viewer |
 | :--- | :--- | ---: | :--- |
-| What is my balance? | — | 0.00 | Model → Tool call → Tool result → Model → Answer → Totals |
-| I received 800 euros from my parents today | **Approve** | 800.00 | Same steps, **1 write** |
-| I spent 4.50 on coffee today | **Approve** | 795.50 | Same steps, **1 write** |
-| I spent 20 euros on books | **Decline**, then **Cancel Tool Call** | 795.50 | **No Tool call step**, `"status": "cancelled"`, **0 writes** |
+| What is my balance? | — | 0.00 | Tool call, 0 writes |
+| I received 800 euros from my parents today | Approve | 800.00 | Tool call, 1 write |
+| I spent 4.50 on coffee today | Approve | 795.50 | Tool call, 1 write |
+| I spent 20 euros on books | Decline → Cancel Tool Call | 795.50 | **No tool call**, `cancelled`, 0 writes |
 
-The last row matters most: without approval the tool never runs, so the balance stays the same.
+**Result:** without approval the tool never runs, so the balance does not change.
 
-**Summary:** the GUI gives the student control over every change, and the trace viewer makes the
-agent's steps visible.
+---
 
 ---
 
