@@ -331,6 +331,12 @@
     }
     .fact-form input { flex: 1; min-width: 0; padding: 6px 9px; font-size: 13px; }
 
+    .fact-item { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; }
+    .fact-item span { min-width: 0; overflow-wrap: anywhere; }
+    .fact-item button { flex: none; padding: 2px 8px; font-size: 12px; background: none;
+      color: inherit; border: 1px solid currentColor; opacity: 0.7; }
+    .fact-item button:hover { opacity: 1; }
+
     .list {
       list-style: none;
       margin: 0;
@@ -657,12 +663,14 @@
         { label: "Session Credits", used: budget.session ?? 0, limit: policy.session_limit ?? 300 },
         { label: "LLM Steps / Turn", used: budget.steps ?? 0, limit: policy.max_steps_per_turn ?? 8 },
         { label: "Writes / Turn", used: budget.writes ?? 0, limit: policy.max_writes_per_turn ?? 3 },
+        { label: "Tokens / Turn", used: budget.turn_tokens ?? 0, limit: policy.max_tokens_per_turn ?? 0 },
+        { label: "Session Tokens", used: budget.session_tokens ?? 0, limit: policy.max_tokens_per_session ?? 0 },
       ];
 
       el.budgetMeters.innerHTML = "";
       specs.forEach(({ label, used, limit }) => {
         const safeLimit = Math.max(1, Number(limit) || 1);
-        const pct = Math.min(100, Math.round((used / safeLimit) * 100));
+        const pct = limit ? Math.min(100, Math.round((used / safeLimit) * 100)) : 0;
 
         const wrap = document.createElement("div");
         wrap.className = "meter";
@@ -671,7 +679,7 @@
         head.className = "meter-label";
         head.innerHTML = `<span></span><span></span>`;
         head.children[0].textContent = label;
-        head.children[1].textContent = `${used} / ${limit}`;
+        head.children[1].textContent = `${used} / ${limit || "no limit"}`;
 
         const track = document.createElement("div");
         track.className = "meter-track";
@@ -698,7 +706,30 @@
       }
       facts.forEach((fact) => {
         const li = document.createElement("li");
-        li.textContent = fact;
+        li.className = "fact-item";
+        const text = document.createElement("span");
+        text.textContent = fact;
+        li.appendChild(text);
+        const del = document.createElement("button");
+        del.type = "button";
+        del.textContent = "✕";
+        del.title = "Delete this fact";
+        del.setAttribute("aria-label", `Delete fact: ${fact}`);
+        del.onclick = async () => {
+          if (!confirm("Delete this fact?")) return;
+          try {
+            const res = await fetch("/api/facts/delete", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ fact }),
+            });
+            if (!res.ok) throw new Error(`server returned ${res.status}`);
+            renderFacts((await res.json()).facts);
+          } catch (err) {
+            appendMessage("system", `Failed to delete fact: ${err.message}`);
+          }
+        };
+        li.appendChild(del);
         el.factsList.appendChild(li);
       });
     }

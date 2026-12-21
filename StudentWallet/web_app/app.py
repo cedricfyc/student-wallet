@@ -219,6 +219,8 @@ class WebAgentController:
                 "max_steps_per_turn": self.agent.policy.max_steps_per_turn,
                 "max_writes_per_turn": self.agent.policy.max_writes_per_turn,
                 "llm_call_cost": self.agent.policy.llm_call_cost,
+                "max_tokens_per_turn": self.agent.policy.max_tokens_per_turn,
+                "max_tokens_per_session": self.agent.policy.max_tokens_per_session,
             },
             "budget": last_budget,
             "facts": self.agent.facts(limit=15),
@@ -293,6 +295,12 @@ def create_app(
         if not fact:
             return jsonify({"error": "Fact cannot be empty."}), 400
         controller.agent.remember(fact)
+        return jsonify({"facts": controller.agent.facts(limit=15)})
+
+    @app.post("/api/facts/delete")
+    def api_delete_fact():
+        data = request.get_json(silent=True) or {}
+        controller.agent.forget(str(data.get("fact", "")))
         return jsonify({"facts": controller.agent.facts(limit=15)})
 
     return app

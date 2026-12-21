@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import json
-from typing import Optional
 import re
+from datetime import datetime
+from typing import Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from langgraph.prebuilt import ToolRuntime
 
 from StudentWallet.common.config import Context
 from StudentWallet.common.enum import ToolKind, validate_expense_category
+from StudentWallet.expansions.finance_services import ForecastService
 from StudentWallet.tools._common import (
     attach_monetary_metadata,
     bank_from_runtime,
@@ -92,17 +94,19 @@ def retrieve_expenses(
     date_to: Optional[str] = None,
     category: Optional[str] = None,
     merchant: Optional[str] = None,
+    sort_by: str = "date",
     limit: int = 50,
     timezone: Optional[str] = None,
     runtime: ToolRuntime[Context] = None,
 ) -> str:
-    """Filter expense transactions by date range, category, and merchant.
+    """List single expenses with their transaction ids, filtered by date range, category, and merchant.
 
     Args:
         date_from: Optional inclusive start date (YYYY-MM-DD).
         date_to: Optional inclusive end date (YYYY-MM-DD).
         category: Optional category from: housing, food, transport, utilities, subscriptions, books, education, health, entertainment, clothing, other.
         merchant: Optional case-insensitive merchant or description search term.
+        sort_by: 'date' for newest first (default) or 'amount' for largest first.
         limit: Max number of transactions to return (default 50).
         timezone: Optional IANA timezone for timestamps (defaults to Europe/Berlin).
     """
@@ -119,6 +123,7 @@ def retrieve_expenses(
         category=clean_cat,
         merchant=merchant,
         limit=limit,
+        sort_by=sort_by.strip().lower(),
     )
     return json.dumps(attach_monetary_metadata(result, runtime=runtime, timezone=tz))
 
@@ -217,7 +222,7 @@ def retrieve_spending_by_category(
     timezone: Optional[str] = None,
     runtime: ToolRuntime[Context] = None,
 ) -> str:
-    """Aggregate total expenses grouped by category over a date range.
+    """Aggregate total expenses grouped by category over a date range; within one month also shows each budget.
 
     Args:
         date_from: Inclusive start date (YYYY-MM-DD).
@@ -234,6 +239,23 @@ def retrieve_spending_by_category(
         date_from=clean_from,
         date_to=clean_to,
     )
+    if clean_from[:7] == clean_to[:7]:
+        status = bank.get_budget_status(
+            student_id=runtime.context.student_id,
+            account_id=runtime.context.account_id,
+            period=clean_from[:7],
+            timezone=tz,
+        )
+        result["month_budgets"] = [
+            {
+                "category": row["category"],
+                "budget": row["budgeted"],
+                "spent_this_month": row["actual"],
+                "over_budget": row["over_budget"],
+            }
+            for row in status["categories"]
+            if row["budgeted"] > 0
+        ]
     return json.dumps(attach_monetary_metadata(result, runtime=runtime, timezone=tz))
 
 
@@ -265,7 +287,7 @@ def retrieve_financial_snapshot(
     timezone: Optional[str] = None,
     runtime: ToolRuntime[Context] = None,
 ) -> str:
-    """Retrieve an overview of current balance, monthly cash flow, recurring baseline, and remaining daily allowance.
+    """Retrieve an overview of current balance, monthly cash flow, recurring baseline, and remaining daily allowance, and month-end forecast.
 
     Args:
         period: Optional month in 'YYYY-MM' format; defaults to current month.
@@ -292,4 +314,12 @@ def retrieve_financial_snapshot(
         period=clean_period,
         timezone=tz_name,
     )
+    # Same numbers as the planning tools. Forecasts exist for the current month only.
+    if result["period"]["month"] == datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m"):
+        forecast = ForecastService(bank).forecast_end_of_month_balance(
+            runtime.context.student_id, runtime.context.account_id, timezone=tz_name
+        )
+        result["month_outlook"]["forecast_end_of_month_balance"] = forecast[
+            "projected_end_of_month_balance"
+        ]
     return json.dumps(result)

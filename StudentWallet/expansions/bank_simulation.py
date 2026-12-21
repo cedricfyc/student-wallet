@@ -111,28 +111,6 @@ class SimulatedBank:
         return self.init_account(student_id)
 
 
-    def _manual_expenses_total(
-        self, account_id: int, *, up_to: Optional[date] = None
-    ) -> float:
-        if up_to is not None:
-            row = self._db.fetch_one(
-                "SELECT COALESCE(SUM(amount), 0) AS total "
-                "FROM bank_transactions "
-                "WHERE account_id = %s AND tx_type = 'expense' "
-                "  AND record_source = 'manual' AND deleted_at IS NULL "
-                "  AND occurred_on <= %s",
-                (account_id, up_to),
-            )
-        else:
-            row = self._db.fetch_one(
-                "SELECT COALESCE(SUM(amount), 0) AS total "
-                "FROM bank_transactions "
-                "WHERE account_id = %s AND tx_type = 'expense' "
-                "  AND record_source = 'manual' AND deleted_at IS NULL",
-                (account_id,),
-            )
-        return round(float(row["total"]), 2) if row else 0.0
-
     # ------------------------------------------------------------------ reads
     def get_account_balance(
         self,
@@ -171,6 +149,7 @@ class SimulatedBank:
             "account_id": acct_id,
             "account_name": acct["account_name"],
             "balance": balance,
+            "available_balance": balance,
             "currency": acct["currency"].strip(),
             "period": {"as_of": effective_as_of, "local_date": today.isoformat()},
         }
@@ -213,6 +192,26 @@ class SimulatedBank:
             limit=500,
         )
 
+    def _recent_expenses(self, account_id: int, limit: int = 10) -> list[dict[str, Any]]:
+        """Newest expenses in short form, so a wrong id can be corrected."""
+        rows = self._db.fetch_all(
+            "SELECT id, amount, category, merchant, description, occurred_on "
+            "FROM bank_transactions WHERE account_id = %s AND tx_type = 'expense' "
+            "AND deleted_at IS NULL ORDER BY occurred_on DESC, id DESC LIMIT %s",
+            (account_id, limit),
+        )
+        return [
+            {
+                "id": int(r["id"]),
+                "amount": round(float(r["amount"]), 2),
+                "category": r["category"],
+                "merchant": r["merchant"],
+                "description": r["description"],
+                "date": r["occurred_on"].isoformat(),
+            }
+            for r in rows
+        ]
+
     def get_expenses(
         self,
         student_id: str,
@@ -223,7 +222,10 @@ class SimulatedBank:
         category: Optional[str] = None,
         merchant: Optional[str] = None,
         limit: int = 50,
+        sort_by: str = "date",
     ) -> dict[str, Any]:
+        if sort_by not in ("date", "amount"):
+            raise ValueError("sort_by must be 'date' or 'amount'.")
         acct = self._resolve_account(student_id, account_id)
         clauses = [
             "account_id = %s",
@@ -246,23 +248,40 @@ class SimulatedBank:
             like = f"%{merchant.strip()}%"
             params.extend([like, like])
 
-        params.append(max(1, min(limit, 500)))
-        sql = (
+        where = " AND ".join(clauses)
+        columns = (
             "SELECT id, tx_type, amount, currency, category, merchant, description, "
             "       occurred_on, record_source, reviewed, reviewed_at, deleted_at "
-            f"FROM bank_transactions WHERE {' AND '.join(clauses)} "
-            "ORDER BY occurred_on DESC, id DESC LIMIT %s"
+            f"FROM bank_transactions WHERE {where} "
         )
-        rows = self._db.fetch_all(sql, tuple(params))
+        order = "amount DESC, " if sort_by == "amount" else ""
+        rows = self._db.fetch_all(
+            f"{columns} ORDER BY {order}occurred_on DESC, id DESC LIMIT %s",
+            (*params, max(1, min(limit, 500))),
+        )
         entries = [_serialize_tx(r) for r in rows]
-        return {
+        # Count and total cover every match, also when the list is cut by the limit.
+        totals = self._db.fetch_one(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS total "
+            f"FROM bank_transactions WHERE {where}",
+            tuple(params),
+        )
+        result = {
             "account_id": int(acct["id"]),
             "currency": acct["currency"].strip(),
             "period": {"from": date_from, "to": date_to},
-            "count": len(entries),
-            "total_expenses": round(sum(e["amount"] for e in entries), 2),
+            "count": int(totals["n"]),
+            "total_expenses": round(float(totals["total"]), 2),
+            "sorted_by": sort_by,
             "entries": entries,
         }
+        if len(entries) < result["count"]:
+            result["note"] = f"Only {len(entries)} of {result['count']} expenses are listed."
+            largest = self._db.fetch_one(
+                f"{columns} ORDER BY amount DESC, occurred_on DESC, id DESC LIMIT 1", tuple(params)
+            )
+            result["largest_expense"] = _serialize_tx(largest)
+        return result
 
     def get_income(
         self,
@@ -380,6 +399,35 @@ class SimulatedBank:
             "status_filter": norm_status,
             "monthly_total": round(monthly_equivalent, 2),
             "recurring_expenses": items,
+        }
+
+    def get_recurring_income(
+        self,
+        student_id: str,
+        account_id: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """Return active recurring income used by the planning services."""
+        acct = self._resolve_account(student_id, account_id)
+        rows = self._db.fetch_all(
+            "SELECT id, name, amount, category, pay_day, frequency "
+            "FROM bank_recurring_income WHERE account_id = %s AND active = TRUE "
+            "ORDER BY pay_day ASC, id ASC",
+            (acct["id"],),
+        )
+        return {
+            "account_id": int(acct["id"]),
+            "currency": acct["currency"].strip(),
+            "recurring_income": [
+                {
+                    "id": int(r["id"]),
+                    "name": r["name"],
+                    "amount": round(float(r["amount"]), 2),
+                    "category": r["category"],
+                    "pay_day": int(r["pay_day"]),
+                    "frequency": r["frequency"],
+                }
+                for r in rows
+            ],
         }
 
     def get_budget_status(
@@ -612,16 +660,6 @@ class SimulatedBank:
                 note.strip(),
             ),
         )
-
-    def _manual_net_delta(self, account_id: int) -> float:
-        """Net effect of active manual records (manual income minus manual expenses)."""
-        row = self._db.fetch_one(
-            "SELECT COALESCE(SUM(CASE WHEN tx_type = 'income' THEN amount ELSE -amount END), 0) AS net "
-            "FROM bank_transactions "
-            "WHERE account_id = %s AND record_source = 'manual' AND deleted_at IS NULL",
-            (account_id,),
-        )
-        return round(float(row["net"]), 2) if row else 0.0
 
     @staticmethod
     def _monthly_equivalent(amount: float, frequency: str) -> float:
@@ -894,7 +932,7 @@ class SimulatedBank:
                 "SELECT id, tx_type, amount, currency, category, description, "
                 "       occurred_on, record_source, deleted_at "
                 "FROM bank_transactions "
-                "WHERE id = %s AND account_id = %s AND tx_type = 'income' AND deleted_at IS NULL",
+                "WHERE id = %s AND account_id = %s AND tx_type = 'income' AND deleted_at IS NULL FOR UPDATE",
                 (transaction_id, acct["id"]),
             ).fetchone()
             if existing is None:
@@ -956,7 +994,7 @@ class SimulatedBank:
                 "SELECT id, tx_type, amount, currency, category, description, "
                 "       occurred_on, record_source, deleted_at "
                 "FROM bank_transactions "
-                "WHERE id = %s AND account_id = %s AND tx_type = 'income' AND deleted_at IS NULL",
+                "WHERE id = %s AND account_id = %s AND tx_type = 'income' AND deleted_at IS NULL FOR UPDATE",
                 (transaction_id, acct["id"]),
             ).fetchone()
             if existing is None:
@@ -1205,10 +1243,11 @@ class SimulatedBank:
         merchant: str = "",
         description: str = "",
         occurred_on: Optional[str] = None,
+        timezone: str = "Europe/Berlin",
     ) -> dict[str, Any]:
         if amount <= 0:
             raise ValueError("Expense amount must be greater than 0.")
-        tx_date = date.fromisoformat(occurred_on) if occurred_on else date.today()
+        tx_date = date.fromisoformat(occurred_on) if occurred_on else _today_in_tz(timezone)
         acct = self._resolve_account(student_id, account_id)
         acct_currency = acct["currency"].strip()
         tx_currency = (currency or acct_currency).strip().upper()
@@ -1217,7 +1256,8 @@ class SimulatedBank:
                 f"Currency mismatch: account uses {acct_currency}, got {tx_currency}."
             )
 
-        # Manual expense only: never initiates a payment or modifies bank ledger balance.
+        # Never initiates a real payment; only the tracked wallet balance changes.
+        clean_amount = round(float(amount), 2)
         with self._db.transaction() as conn:
             tx = conn.execute(
                 "INSERT INTO bank_transactions "
@@ -1227,13 +1267,17 @@ class SimulatedBank:
                 "          occurred_on, record_source, reviewed, reviewed_at, deleted_at",
                 (
                     acct["id"],
-                    round(float(amount), 2),
+                    clean_amount,
                     tx_currency,
                     category.strip().lower(),
                     merchant.strip(),
                     description.strip(),
                     tx_date,
                 ),
+            ).fetchone()
+            updated_acct = conn.execute(
+                "UPDATE bank_accounts SET balance = balance - %s WHERE id = %s RETURNING balance",
+                (clean_amount, acct["id"]),
             ).fetchone()
             serialized = _serialize_tx(tx)
             self._audit(
@@ -1245,14 +1289,11 @@ class SimulatedBank:
                 new_values=serialized,
             )
 
-        manual_total = self._manual_expenses_total(int(acct["id"]))
-        available_balance = round(float(acct["balance"]) - manual_total, 2)
         return {
             "status": "recorded_manual_expense",
             "payment_initiated": False,
             "transaction": serialized,
-            "current_balance": round(float(acct["balance"]), 2),
-            "available_balance": available_balance,
+            "new_balance": round(float(updated_acct["balance"]), 2),
             "currency": acct_currency,
         }
 
@@ -1268,19 +1309,26 @@ class SimulatedBank:
         description: Optional[str] = None,
         occurred_on: Optional[str] = None,
     ) -> dict[str, Any]:
+        if all(v is None for v in (amount, category, merchant, description, occurred_on)):
+            raise ValueError("Provide at least one field to modify.")
+        if amount is not None and amount <= 0:
+            raise ValueError("Expense amount must be greater than 0.")
         acct = self._resolve_account(student_id, account_id)
         with self._db.transaction() as conn:
             existing = conn.execute(
                 "SELECT id, tx_type, amount, currency, category, merchant, description, "
                 "       occurred_on, record_source, reviewed, reviewed_at, deleted_at "
                 "FROM bank_transactions "
-                "WHERE id = %s AND account_id = %s AND tx_type = 'expense' AND deleted_at IS NULL",
+                "WHERE id = %s AND account_id = %s AND tx_type = 'expense' AND deleted_at IS NULL FOR UPDATE",
                 (transaction_id, acct["id"]),
             ).fetchone()
             if existing is None:
                 return {
                     "status": "not_found",
-                    "message": f"No active expense found with id={transaction_id}.",
+                    "message": f"No active expense found with id={transaction_id}. "
+                    "If exactly one of recent_expenses clearly matches the user's words, call this tool again "
+                    "with its id. Otherwise ask the user which expense they mean.",
+                    "recent_expenses": self._recent_expenses(int(acct["id"])),
                 }
 
             old_data = _serialize_tx(existing)
@@ -1298,6 +1346,11 @@ class SimulatedBank:
                 "          occurred_on, record_source, reviewed, reviewed_at, deleted_at",
                 (new_amount, new_cat, new_merch, new_desc, new_date, transaction_id, acct["id"]),
             ).fetchone()
+            # A larger expense lowers the balance; a smaller one gives money back.
+            updated_acct = conn.execute(
+                "UPDATE bank_accounts SET balance = balance - %s WHERE id = %s RETURNING balance",
+                (round(new_amount - float(existing["amount"]), 2), acct["id"]),
+            ).fetchone()
             new_data = _serialize_tx(updated)
             self._audit(
                 conn,
@@ -1313,6 +1366,7 @@ class SimulatedBank:
             "status": "modified",
             "old_transaction": old_data,
             "transaction": new_data,
+            "new_balance": round(float(updated_acct["balance"]), 2),
             "currency": acct["currency"].strip(),
         }
 
@@ -1330,13 +1384,16 @@ class SimulatedBank:
                 "SELECT id, tx_type, amount, currency, category, merchant, description, "
                 "       occurred_on, record_source, reviewed, reviewed_at, deleted_at "
                 "FROM bank_transactions "
-                "WHERE id = %s AND account_id = %s AND tx_type = 'expense' AND deleted_at IS NULL",
+                "WHERE id = %s AND account_id = %s AND tx_type = 'expense' AND deleted_at IS NULL FOR UPDATE",
                 (transaction_id, acct["id"]),
             ).fetchone()
             if existing is None:
                 return {
                     "status": "not_found",
-                    "message": f"No active expense found with id={transaction_id}.",
+                    "message": f"No active expense found with id={transaction_id}. "
+                    "If exactly one of recent_expenses clearly matches the user's words, call this tool again "
+                    "with its id. Otherwise ask the user which expense they mean.",
+                    "recent_expenses": self._recent_expenses(int(acct["id"])),
                 }
             old_data = _serialize_tx(existing)
             conn.execute(
@@ -1344,6 +1401,10 @@ class SimulatedBank:
                 "WHERE id = %s AND account_id = %s",
                 (reason.strip(), transaction_id, acct["id"]),
             )
+            updated_acct = conn.execute(
+                "UPDATE bank_accounts SET balance = balance + %s WHERE id = %s RETURNING balance",
+                (old_data["amount"], acct["id"]),
+            ).fetchone()
             self._audit(
                 conn,
                 account_id=int(acct["id"]),
@@ -1359,6 +1420,7 @@ class SimulatedBank:
             "status": "voided",
             "soft_deleted": True,
             "transaction": old_data,
+            "new_balance": round(float(updated_acct["balance"]), 2),
             "reason": reason.strip(),
             "currency": acct["currency"].strip(),
         }
@@ -1384,6 +1446,19 @@ class SimulatedBank:
 
         acct = self._resolve_account(student_id, account_id)
         with self._db.transaction() as conn:
+            existing = conn.execute(
+                "SELECT id, name, amount FROM bank_recurring_expenses "
+                "WHERE account_id = %s AND active = TRUE AND LOWER(name) = LOWER(%s) LIMIT 1",
+                (acct["id"], name.strip()),
+            ).fetchone()
+            if existing is not None:
+                return {
+                    "status": "already_exists",
+                    "recurring_id": int(existing["id"]),
+                    "name": existing["name"],
+                    "amount": round(float(existing["amount"]), 2),
+                    "message": "Nothing was added. To change this bill, call modify_recurring_expense with this recurring_id.",
+                }
             row = conn.execute(
                 "INSERT INTO bank_recurring_expenses "
                 "(account_id, name, amount, category, billing_day, frequency) "
@@ -1437,7 +1512,8 @@ class SimulatedBank:
             if existing is None:
                 return {
                     "status": "not_found",
-                    "message": f"No active recurring expense found with id={recurring_id}.",
+                    "message": f"No active recurring expense found with id={recurring_id}. "
+                    "Do not guess IDs: call retrieve_recurring_expenses to find it.",
                 }
             old_item = {
                 "id": int(existing["id"]),
@@ -1506,17 +1582,39 @@ class SimulatedBank:
                     (recurring_id, acct["id"]),
                 ).fetchone()
             else:
-                row = conn.execute(
-                    "UPDATE bank_recurring_expenses SET active = FALSE, updated_at = now() "
-                    "WHERE account_id = %s AND active = TRUE AND LOWER(name) = LOWER(%s) "
-                    "RETURNING id, name, amount, category",
-                    (acct["id"], name.strip()),
-                ).fetchone()
+                wanted = name.strip().lower()
+                active = conn.execute(
+                    "SELECT id, name FROM bank_recurring_expenses "
+                    "WHERE account_id = %s AND active = TRUE ORDER BY id",
+                    (acct["id"],),
+                ).fetchall()
+                # An exact name wins; otherwise accept "gym membership" for "Gym".
+                matches = [r for r in active if r["name"].lower() == wanted] or [
+                    r
+                    for r in active
+                    if set(r["name"].lower().split()) <= set(wanted.split())
+                    or set(wanted.split()) <= set(r["name"].lower().split())
+                ]
+                if len(matches) > 1:
+                    return {
+                        "status": "ambiguous",
+                        "message": "Several recurring expenses match. Ask the user which one they mean.",
+                        "matches": [{"id": int(r["id"]), "name": r["name"]} for r in matches],
+                    }
+                row = None
+                if matches:
+                    row = conn.execute(
+                        "UPDATE bank_recurring_expenses SET active = FALSE, updated_at = now() "
+                        "WHERE id = %s AND account_id = %s AND active = TRUE "
+                        "RETURNING id, name, amount, category",
+                        (matches[0]["id"], acct["id"]),
+                    ).fetchone()
 
             if row is None:
                 return {
                     "status": "not_found",
-                    "message": "No active recurring expense matched the provided ID or name.",
+                    "message": "No active recurring expense matched the provided ID or name. "
+                    "Call retrieve_recurring_expenses to see the exact names.",
                 }
             removed = {
                 "id": int(row["id"]),

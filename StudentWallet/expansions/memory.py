@@ -69,6 +69,34 @@ class PostgresLongTermMemory:
         )
         return [r["fact"] for r in rows]
 
+    def forget(self, student_id: str, fact: str) -> None:
+        self._db.execute(
+            "DELETE FROM agent_facts WHERE student_id = %s AND fact = %s",
+            (student_id, fact),
+        )
+
+    def sessions(self, student_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        """List a student's newest sessions with totals for the trace viewer."""
+        return self._db.fetch_all(
+            "SELECT s.id, s.started_at, s.ended_at, s.budget_policy, "
+            "       COUNT(DISTINCT e.turn_id) AS turns, "
+            "       COUNT(*) FILTER (WHERE e.event_type = 'error' "
+            "             OR e.payload->>'is_error' = 'true') AS errors, "
+            "       COALESCE(SUM(e.cost), 0) AS cost "
+            "FROM agent_sessions s LEFT JOIN agent_events e ON e.session_id = s.id "
+            "WHERE s.student_id = %s GROUP BY s.id ORDER BY s.id DESC LIMIT %s",
+            (student_id, limit),
+        )
+
+    def session_events(self, student_id: str, session_id: int) -> list[dict[str, Any]]:
+        """Return every event of one of the student's sessions, oldest first."""
+        return self._db.fetch_all(
+            "SELECT e.id, e.turn_id, e.event_type, e.payload, e.cost, e.created_at "
+            "FROM agent_events e JOIN agent_sessions s ON s.id = e.session_id "
+            "WHERE s.student_id = %s AND s.id = %s ORDER BY e.id",
+            (student_id, session_id),
+        )
+
     def recent_events(self, session_id: str, limit: int = 50) -> list[dict[str, Any]]:
         """Fetch the most recent audit events for a session."""
         return self._db.fetch_all(

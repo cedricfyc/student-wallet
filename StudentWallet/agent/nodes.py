@@ -21,8 +21,9 @@ from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
 from StudentWallet.agent.llm import LlamaCppChatModel, make_token_counter
-from StudentWallet.agent.prompts import build_system_prompt
+from StudentWallet.agent.prompts import build_system_prompt, date_context
 from StudentWallet.agent.state import AgentState
+from StudentWallet.agent.untrusted_text import hide_instructions
 from StudentWallet.common.config import Context, Settings
 from StudentWallet.common.enum import (
     ActionType,
@@ -33,6 +34,7 @@ from StudentWallet.expansions.budget import (
     BudgetExceeded,
     BudgetPolicy,
     charge,
+    check_tokens,
     tools_used,
     usage,
 )
@@ -63,6 +65,7 @@ class AgentNodes:
             model = LlamaCppChatModel(settings=settings).load_chat_model()
         self.model = model
         self.counter = make_token_counter(self.model)
+        self.tool_schema_tokens = 0  # local prompts already contain the tool list
         self.memory = memory
         self.settings = settings
         self.tools = list(tools)
@@ -130,9 +133,9 @@ class AgentNodes:
         facts = self._get_facts(state["turn_id"], context.student_id)
         memory_text = "\n\nRemembered facts:\n- " + "\n- ".join(facts) if facts else ""
 
-        today = datetime.now(ZoneInfo(self.settings.timezone)).strftime("%A %Y-%m-%d")
+        today = date_context(datetime.now(ZoneInfo(self.settings.timezone)), self.settings.timezone)
         system_message = SystemMessage(
-            f"{self.system_prompt}\n\nToday is {today} ({self.settings.timezone})."
+            f"{self.system_prompt}\n\n{today}"
             + memory_text
         )
 
@@ -176,20 +179,33 @@ class AgentNodes:
                 ],
             }
 
-        # 5. Invoke model and measure latency.
+        # 5. Enforce token limits, then invoke model and measure latency.
+        prompt = [
+            system_message,
+            *self._model_view(window, self.settings.tool_result_max_chars),
+        ]
+        prompt_tokens = self.counter(prompt) + self.tool_schema_tokens
+        try:
+            check_tokens(
+                state.get("ledger", []),
+                context.policy,
+                state["turn_id"],
+                context.session_id,
+                prompt_tokens + self.settings.max_new_tokens,
+            )
+        except BudgetExceeded as error:
+            self._emit("budget_exceeded", {"scope": error.scope, "message": str(error)})
+            return self._stop_for_budget(context, state, error)
+
         step_num = (
             usage(state.get("ledger", []), state["turn_id"], context.session_id)["steps"]
             + 1
         )
         t0 = time.perf_counter()
         try:
-            response = self.model.invoke(
-                [
-                    system_message,
-                    *self._model_view(window, self.settings.tool_result_max_chars),
-                ]
-            )
+            response = self.model.invoke(prompt)
         except Exception as exc:
+            entries[0]["tokens"] = prompt_tokens
             elapsed_s = time.perf_counter() - t0
             self._emit(
                 "model_error",
@@ -214,6 +230,8 @@ class AgentNodes:
             }
 
         elapsed_s = time.perf_counter() - t0
+        tokens = self._token_usage(response, prompt_tokens)
+        entries[0]["tokens"] = tokens["input"] + tokens["output"]
         content = response.content
         raw_text = content if isinstance(content, str) else str(content)
         parsed = parse_tool_calls(raw_text)
@@ -232,7 +250,7 @@ class AgentNodes:
                 context,
                 state,
                 EventType.MODEL_OUTPUT,
-                {"content": parsed.raw, "outcome": "tool_calls", "elapsed_s": round(elapsed_s, 3)},
+                {"content": parsed.raw, "outcome": "tool_calls", "elapsed_s": round(elapsed_s, 3), "tokens": tokens},
                 llm_cost,
             )
             return {
@@ -263,6 +281,7 @@ class AgentNodes:
                     "outcome": "format_error",
                     "errors": parsed.errors,
                     "elapsed_s": round(elapsed_s, 3),
+                    "tokens": tokens,
                 },
                 llm_cost,
             )
@@ -288,7 +307,7 @@ class AgentNodes:
             context,
             state,
             EventType.MODEL_OUTPUT,
-            {"content": raw_text, "outcome": "answer", "elapsed_s": round(elapsed_s, 3)},
+            {"content": raw_text, "outcome": "answer", "elapsed_s": round(elapsed_s, 3), "tokens": tokens},
             llm_cost,
         )
         return {
@@ -306,7 +325,7 @@ class AgentNodes:
         visible = []
         for message in messages:
             if isinstance(message, ToolMessage):
-                body = str(message.content)
+                body = hide_instructions(str(message.content))
                 if len(body) > max_tool_chars:
                     body = (
                         body[:max_tool_chars]
@@ -454,6 +473,20 @@ class AgentNodes:
                 )
                 for call, fb in revisions
             ]
+            # Tell the model about a plain "no", otherwise it would ask again.
+            + [
+                ToolMessage(
+                    json.dumps(
+                        {
+                            "status": "cancelled",
+                            "message": "User cancelled this tool call. Accept politely and do not retry.",
+                        }
+                    ),
+                    tool_call_id=call["id"],
+                    name=call["name"],
+                )
+                for call in declined
+            ]
         )
 
         return {
@@ -489,6 +522,13 @@ class AgentNodes:
         if hasattr(policy, "tool_cost"):
             return policy.tool_cost(kind, override)
         return 0 if override is None else int(override)
+
+    def _token_usage(self, response: Any, prompt_tokens: int) -> dict[str, int]:
+        """Tokens reported by the model, or an estimate when it reports none."""
+        meta = getattr(response, "usage_metadata", None)
+        if meta:
+            return {"input": int(meta["input_tokens"]), "output": int(meta["output_tokens"])}
+        return {"input": prompt_tokens, "output": self.counter([response])}
 
     def _charge_actions(self, state: AgentState, context: Context, actions: list):
         return charge(
