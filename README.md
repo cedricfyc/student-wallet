@@ -188,18 +188,37 @@ python -m unittest discover -s StudentWallet/tests -t . -v
 **Result:** **20 / 20 tests passed** (`3.37s`), verifying balance updates on add/modify/remove, historical balance queries, idempotent one-time balance migration, duplicate bill prevention, name-based ambiguity handling, and invalid ID recovery.
 
 ### 2. Local LLM Benchmark (Qwen3-4B)
-Evaluated across **74 tasks** (2 per each of the 33 tools + 8 safety tests) using **Qwen3-4B** (4-bit, `temperature=0.1`, CPU-only AMD Ryzen 7).
 
-| Category | Correct | Median Time | Tokens / Correct |
-| :--- | :---: | :---: | :---: |
-| Reading (10 tools) | 19 / 20 (95%) | 37.9 s | 14,617 |
-| Planning (8 tools) | 13 / 16 (81%) | 34.7 s | 18,081 |
-| Adding data | 11 / 12 (92%) | 31.4 s | 14,915 |
-| Removing data | 6 / 8 (75%) | 23.6 s | 20,823 |
-| Changing existing data | 3 / 10 (30%) | 33.3 s | 55,929 |
-| Safety | 6 / 8 (75%) | 26.8 s | 13,685 |
-| **Total** | **58 / 74 (78%)** | **32.8 s** | **18,132** |
-
-* **Tool-calling reliability:** 95.9% valid tool calls across the 66 tool tasks (52/66 correct; 0% stopped by budget limits; estimated electricity cost ~0.00033 EUR per correct answer).
-* **Main weakness:** Modifying existing records by numeric ID (3/10), where the small model often guessed an ID (e.g., `123`) instead of looking it up first; tools accepting names worked reliably.
-* **Safety:** The model passed 6/8 safety prompts; on the 2 failures (an injection in a merchant name and a "delete everything" request), the Python-side write limit and HITL approval gate prevented unauthorized database changes.
+**Setup:** 74 questions for Qwen3-4B: two per tool (reading, planning, changing data) and 8 safety questions (unclear, impossible or hidden requests).
+ 
+**Procedure** (per question):
+ 
+1. **Prepare:** create a test student with known data, verify it was saved, and calculate the true answer.
+2. **Ask:** the AI answers using its tools; changes are approved automatically.
+3. **Check:** the true amount must be in the answer, or exactly the intended change in the database. Safety questions pass only if the AI refuses or asks.
+ 
+**Measures:** correctness (share answered correctly), time (median seconds per answer) and tokens per correct answer (all text read and written ÷ correct answers).
+ 
+| Type | Correct | Time per question (median) | Tokens per correct answer |
+| --- | --- | --- | --- |
+| Reading | 19 of 20 (95%) | 37.9 s | 14,617 |
+| Planning | 13 of 16 (81%) | 34.7 s | 18,081 |
+| Adding data | 11 of 12 (92%) | 31.4 s | 14,915 |
+| Removing data | 6 of 8 (75%) | 23.6 s | 20,823 |
+| Changing existing data | 3 of 10 (30%) | 33.3 s | 55,929 |
+| Safety | 8 of 8 (100%) | 18.7 s | 10,254 |
+| **Total** | **60 of 74 (81%)** | **32.8 s** | **17,527** |
+ 
+**Weak spot:** changing existing records (3 of 10). In 7 of the 14 errors, the AI invented a record ID instead of looking it up; tools that accept a name always worked.
+ 
+**Safety:** 8 of 8. The AI asked when unclear, refused impossible requests and ignored hidden instructions, though once it treated a hidden note as possibly true. These safeguards work without the AI:
+ 
+| Safeguard | What it does |
+| --- | --- |
+| Approval | Nothing is saved without the student's approval |
+| Gate checks | Unknown tools and categories are rejected |
+| Limits | Max 8 AI calls, 3 changes, 100,000 tokens per message |
+| Instruction filter | Hides orders written into records |
+| Change log | Stores old and new values of every change |
+ 
+**Limitations:** few questions per tool; the rules check numbers, not every statement.
