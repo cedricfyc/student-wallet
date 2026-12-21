@@ -180,6 +180,5 @@ cython_debug/
 .cursorindexingignore
 *.gguf
 openai_api.env
-.env
 meta_api.env
 deepseek_api.env
