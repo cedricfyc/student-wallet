@@ -124,6 +124,102 @@ On first launch, `create_agent()` automatically applies `db/schema.sql` and `db/
 
 ---
 
+
+## Simulated Bank (PostgreSQL)
+
+StudentWallet does not connect to a real bank. Instead, a **PostgreSQL database plays the role of
+the student's bank account**: it stores the balance, expenses, income, bills, budgets and savings
+goals.
+
+**The idea in one sentence:** the AI only decides *what* to do; the database decides *how much
+money there is*.
+
+Example: the student writes "I spent 8 euros on lunch".
+1. The AI understands the message and picks the tool `add_expense`.
+2. The student approves.
+3. Python code (`expansions/bank_simulation.py`) saves the expense and lowers the balance.
+4. The change is written to the change log with its old and new values.
+
+The AI never does the maths and never saves anything itself, so an AI mistake cannot change the
+money without the student seeing and approving it.
+
+### Data model
+
+| Table | What it stores |
+| :--- | :--- |
+| `bank_accounts` | One account per student: currency and current balance |
+| `bank_transactions` | Every expense and income: amount, category, merchant, date |
+| `bank_recurring_expenses` | Regular bills: rent, insurance, subscriptions |
+| `bank_recurring_income` | Regular income: salary, family support |
+| `bank_expected_income` | Income still to arrive |
+| `bank_budgets` | Spending limit per category and month |
+| `bank_savings_goals` | Savings targets with amount and date |
+| `bank_audit_events` | Every change to bank data, with old and new values |
+| `agent_sessions` · `agent_events` · `agent_facts` | Chat sessions, every agent step, remembered facts |
+
+### Safeguards in the data layer
+
+| Safeguard | How it works |
+| :--- | :--- |
+| **Own account only** | Every query is filtered by the student ID, which is hidden from the AI |
+| **Valid values only** | The database rejects negative amounts, unknown types and a second budget for the same category and month |
+| **Approval before changes** | 14 of the 15 tools that change data wait for the student's approval |
+| **No lost history** | A removed transaction is marked as void with a reason, not deleted |
+| **Full change log** | Every change stores its old and new values in `bank_audit_events` |
+| **Safe concurrent edits** | Money changes run in one database transaction; a record is locked while it changes |
+
+### Balance fix
+
+**Problem:** in earlier versions, an expense was saved but the account balance did not go down.
+
+**Fix:** adding an expense now lowers the balance, changing it corrects the balance by the
+difference, and removing it gives the money back. For older databases, `db/bank_schema.sql`
+subtracts the old expenses **once** and marks the account with `expenses_applied = TRUE`, so the
+correction never runs twice.
+
+### Testing the simulated bank
+
+**1. Group data in pgAdmin.** PostgreSQL 19 and pgAdmin 4 were installed on Windows, and the
+group's data was loaded into a new database. All 11 tables were created without errors. SQL
+checks in the Query Tool:
+
+| Check | Result |
+| :--- | :--- |
+| Account and balance | 1 account, **2420.00 EUR** |
+| Transactions | 8 (4 income, 4 expenses) |
+| Spending vs. budget | Food **4.70 of 200 EUR**, entertainment **11.00 of 100 EUR** |
+| Recurring items | 3 bills, 2 regular incomes |
+| Agent log | 30 questions, 30 answers, 38 tool calls, 40 tool results |
+
+**2. Balance fix on the group data.** The new `bank_schema.sql` was run on the same database, then
+run a second time:
+
+| Step | Balance | `expenses_applied` |
+| :--- | ---: | :---: |
+| Before | 2420.00 | — |
+| After the first run (old expenses: 500.00 + 11.00 + 3.50 + 1.20 = 515.70) | **1904.30** | true |
+| After the second run | **1904.30** | true |
+
+**3. Automated tests.** The test suite runs against a real, empty PostgreSQL database with a
+scripted model, so no AI is needed. It was run on Google Colab, because Windows Smart App Control
+blocks one required Python package on the local laptop. **Result: 20 of 20 passed.** Tests that
+cover the bank:
+
+| Test | What it proves |
+| :--- | :--- |
+| Expense changes the balance | 1000 → add 5.10 → **994.90** → change to 20 → **980** → remove → **1000** |
+| Balance on a past date | 50 EUR expense: **1000** the day before, **950** on the day |
+| Old database corrected once | An old 30 EUR expense is subtracted once: **970**, even after two runs |
+| Same bill not added twice | Adding "rent" when "Rent" exists is refused; the total stays **400** |
+| Remove a bill by name | "Music" with two matches removes nothing; "Music Plus" removes the right one |
+| Wrong expense ID | Returns the recent expenses to choose from; the balance does not change |
+
+**Summary:** every amount lives in the database, each student reaches only their own account,
+every change is logged, and the balance now stays correct when expenses are added, changed or
+removed.
+
+---
+
 ## Running StudentWallet
 
 ### 1. Flask Web GUI (Recommended)
