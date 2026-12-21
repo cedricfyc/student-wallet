@@ -1,1 +1,204 @@
-# Final README.md
+# StudentWallet
+
+**StudentWallet** is a budget-governed, human-in-the-loop (HITL) personal finance assistant for students built on **LangGraph**, **PostgreSQL**, and an optional **Flask web UI** and **Trace Viewer**. It supports both **local GGUF models** (`llama-cpp-python` with XML tool calling) and the **OpenAI API** (`langchain-openai` with native tool calling).
+
+**Core principle:** The AI model never calculates or stores money. It only interprets user requests and selects tools; deterministic Python code performs all math, safety checks, and database writes, and every financial modification requires explicit student approval.
+
+---
+
+## System Overview
+
+```mermaid
+flowchart LR
+    S([Student]):::user <--> W["Chat UI / CLI"]:::code
+    W <--> A["LangGraph Agent"]:::code
+    A <--> Q["AI Model<br/>(Local GGUF / OpenAI)"]:::ai
+    A <--> D[("PostgreSQL<br/>Bank + Audit + Facts")]:::code
+    D --> T["Trace Viewer"]:::code
+
+    classDef ai fill:#E6F1FB,stroke:#185FA5,color:#0C447C
+    classDef code fill:#F1EFE8,stroke:#5F5E5A,color:#2C2C2A
+    classDef user fill:#EAF3DE,stroke:#3B6D11,color:#27500A
+```
+
+| Component | Role |
+| :--- | :--- |
+| **Chat UI / CLI** | Flask web app (`web_app/`) or terminal CLI (`cli_app/`) for chatting and approving changes |
+| **LangGraph Agent** | Stateful `call_model -> gate -> tools` loop enforcing budgets, validation, and HITL interrupts |
+| **AI Model** | Local GGUF (`LlamaCppChatModel`, XML tools) or OpenAI (`OpenAIChatModel`, native tools) |
+| **33 Finance Tools** | Fixed actions: 10 read, 8 planning/forecasting, 15 write (14 require user confirmation) |
+| **PostgreSQL** | 11 tables: 8 simulated bank tables + 3 agent tables (`agent_sessions`, `agent_events`, `agent_facts`) |
+| **Trace Viewer** | Read-only local dashboard (`trace_viewer/`) showing steps, latency, tokens, credits, and errors |
+
+---
+
+## How a Message Is Handled
+
+```mermaid
+flowchart TD
+    U([Student writes a message]):::user --> C
+
+    subgraph M["1 · Model Step (call_model)"]
+        C["Check credits & tokens"]:::safe --> R["Inject rules, date,<br/>facts & tool list"]:::code
+        R --> H["Hide prompt-injection<br/>text in records"]:::safe --> AI["Invoke AI Model"]:::ai
+    end
+
+    AI -->|no tool needed| ANS([Answer shown to student]):::user
+    AI -->|picks tool(s)| V
+
+    subgraph G["2 · Gate (gate)"]
+        V{"Tool & category<br/>valid?"}:::safe -->|yes| L{"Within budget<br/>limits?"}:::safe
+        L -->|confirm=True| P{"Student<br/>approves?"}:::user
+    end
+
+    V -->|no: error back to AI| C
+    L -->|no| STOP([Stopped, nothing saved]):::safe
+    P -->|declined / feedback| C
+
+    subgraph TL["3 · Tools (parallel ToolNode)"]
+        T["Read, calculate, or<br/>update PostgreSQL"]:::code --> REC["Audit-log change<br/>& tool result"]:::safe
+    end
+
+    L -->|read or plan| T
+    P -->|approved| T
+    REC -->|result back to AI| C
+
+    classDef ai fill:#E6F1FB,stroke:#185FA5,stroke-width:2px,color:#0C447C
+    classDef safe fill:#FAEEDA,stroke:#854F0B,color:#633806
+    classDef user fill:#EAF3DE,stroke:#3B6D11,color:#27500A
+    classDef code fill:#F1EFE8,stroke:#5F5E5A,color:#2C2C2A
+```
+
+### Key Safeguards & Architecture Highlights
+
+* **Trusted Runtime Context (`common/config.py`)**: `student_id`, `account_id`, and `BudgetPolicy` are injected via LangGraph `Runtime[Context]` and hidden from the model's tool schema so the LLM cannot spoof another student's account.
+* **Hard Python Action & Token Budgets (`expansions/budget.py`)**: Enforced atomically *before* any model or tool call executes (`TURN_BUDGET`, `SESSION_BUDGET`, `MAX_STEPS_PER_TURN`, `MAX_WRITES_PER_TURN`, `MAX_TOKENS_PER_TURN`, `MAX_TOKENS_PER_SESSION`).
+* **Human-in-the-Loop Interrupts (`agent/nodes.py`)**: Write tools pause via LangGraph `interrupt()` for approval (default hook is `deny_all`). Users can approve, cancel (`status: "cancelled"`), or reject with revision feedback (`status: "needs_revision"`). Runtime tool errors also pause to allow user feedback.
+* **Prompt-Injection Defense (`agent/untrusted_text.py`)**: Scans JSON tool fields (`merchant`, `description`, `name`, `reason`, `note`, etc.) for English/German instruction-like patterns and redacts them in the model's view while preserving raw values in PostgreSQL.
+* **Dual LLM Paths**:
+  * **Local (`LLM_PROVIDER=local`)**: Uses `llama-cpp-python` with a compact `<function>`/`<param>` XML protocol and automatic retry on malformed XML.
+  * **OpenAI (`LLM_PROVIDER=openai`)**: Uses `langchain-openai` native `bind_tools()` and `tiktoken` token counting.
+* **Simulated Bank Data Layer (`expansions/bank_simulation.py`)**: All financial mutations run in PostgreSQL transactions with row locking, soft-delete (`void`) for removed transactions, and full before/after logging in `bank_audit_events`. Short-term graph state stays in RAM (`InMemorySaver`), while financial data, audit logs, and remembered facts persist in PostgreSQL.
+
+---
+
+## Project Structure
+
+```text
+.env.example                           # Environment template (copy to .env)
+README.md
+StudentWallet/
+├── __main__.py                        # CLI entrypoint (`python -m StudentWallet`)
+├── requirements.txt                   # Python dependencies
+├── agent/                             # LangGraph facade, graph, nodes, routing, local LLM, prompt filter
+│   └── openai_agent/                  # OpenAI native tool-calling path
+├── cli_app/cli.py                     # Interactive terminal chat
+├── common/                            # Settings, Context, enums, OpenAI config
+├── db/                                # PostgreSQL schemas (bank_schema.sql, schema.sql)
+├── expansions/                        # SimulatedBank, BudgetPolicy, FinanceServices, PostgresLongTermMemory
+├── tools/                             # 33 @agent_tool definitions and XML parser
+├── web_app/                           # Flask chat UI (`python -m StudentWallet.web_app`)
+├── trace_viewer/                      # Read-only trace UI (`python -m StudentWallet.trace_viewer`)
+└── tests/test_student_wallet.py       # Automated PostgreSQL test suite
+```
+
+---
+
+## Setup & Installation
+
+**Prerequisites:** Python 3.11+, PostgreSQL, and either a local `.gguf` model or an OpenAI API key.
+
+Run from the repository root (the folder containing `StudentWallet/`):
+
+```bash
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r StudentWallet/requirements.txt
+pip install llama-cpp-python       # Only needed for LLM_PROVIDER=local
+createdb student_wallet
+cp .env.example .env               # Fill in STUDENT_ID, DATABASE_URL, and model settings
+```
+
+On first launch, `create_agent()` automatically applies `db/schema.sql` and `db/bank_schema.sql` (idempotently).
+
+---
+
+## Running StudentWallet
+
+### 1. Flask Web GUI (Recommended)
+```bash
+python -m StudentWallet.web_app    # Open http://127.0.0.1:5000 (use --port to change)
+```
+
+### 2. Interactive Terminal CLI
+```bash
+python -m StudentWallet
+```
+Built-in commands: `/facts`, `/remember <fact>`, `/quit` (or `/exit`).
+
+### 3. Trace Viewer
+```bash
+python -m StudentWallet.trace_viewer  # Open http://127.0.0.1:5001 (read-only, DB only, no model needed)
+```
+
+### 4. Python API
+```python
+from StudentWallet.agent.agent import create_agent
+from StudentWallet.cli_app.cli import cli_confirm
+from StudentWallet.common.config import Settings
+
+with create_agent(Settings.from_env(), confirm=cli_confirm) as agent:
+    agent.remember("Monthly food budget is 250 EUR")
+    reply = agent.ask("I spent 12.50 on lunch today")
+    print(reply.text, reply.stop_reason, reply.budget, reply.tools_used)
+```
+
+---
+
+## Key Configuration (`.env`)
+
+| Variable | Required | Default | Description |
+| :--- | :---: | :--- | :--- |
+| `STUDENT_ID` | **Yes** | — | Authenticated student scope for sessions, facts, and bank account |
+| `DATABASE_URL` | **Yes** | — | PostgreSQL URI (`postgresql://user:pass@localhost:5432/student_wallet`) |
+| `LLM_PROVIDER` | No | `local` | `local` (GGUF via `llama-cpp-python`) or `openai` |
+| `MODEL_PATH` | If local | `None` | Path to local `.gguf` model file |
+| `OPENAI_ENV_FILE` | If openai | `openai_api.env` | Env file containing `OPENAI_API_KEY` and OpenAI model settings |
+| `DEFAULT_CURRENCY` | No | `EUR` | 3-letter ISO 4217 currency code |
+| `TIMEZONE` | No | `UTC` | IANA timezone (e.g. `Europe/Berlin`) for date context |
+| `N_CTX` / `MAX_NEW_TOKENS` | No | `8192` / `1024` | Local model context window and max output tokens |
+| `TURN_BUDGET` / `SESSION_BUDGET` | No | `30` / `300` | Max action credits per turn / session |
+| `MAX_STEPS_PER_TURN` / `MAX_WRITES_PER_TURN` | No | `8` / `3` | Max LLM calls / write-tool calls per turn |
+| `MAX_TOKENS_PER_TURN` / `MAX_TOKENS_PER_SESSION` | No | `100000` / `1000000` | Max model tokens per turn / session (`0` = unlimited) |
+
+---
+
+## Testing & Evaluation
+
+### 1. Automated Integration Tests
+Runs against a dedicated empty PostgreSQL database using a scripted model (no LLM required):
+
+```bash
+createdb student_wallet_test
+export TEST_DATABASE_URL=postgresql://USER:PASSWORD@localhost:5432/student_wallet_test
+python -m unittest discover -s StudentWallet/tests -t . -v
+```
+
+**Result:** **20 / 20 tests passed** (`3.37s`), verifying balance updates on add/modify/remove, historical balance queries, idempotent one-time balance migration, duplicate bill prevention, name-based ambiguity handling, and invalid ID recovery.
+
+### 2. Local LLM Benchmark (Qwen3-4B)
+Evaluated across **74 tasks** (2 per each of the 33 tools + 8 safety tests) using **Qwen3-4B** (4-bit, `temperature=0.1`, CPU-only AMD Ryzen 7).
+
+| Category | Correct | Median Time | Tokens / Correct |
+| :--- | :---: | :---: | :---: |
+| Reading (10 tools) | 19 / 20 (95%) | 37.9 s | 14,617 |
+| Planning (8 tools) | 13 / 16 (81%) | 34.7 s | 18,081 |
+| Adding data | 11 / 12 (92%) | 31.4 s | 14,915 |
+| Removing data | 6 / 8 (75%) | 23.6 s | 20,823 |
+| Changing existing data | 3 / 10 (30%) | 33.3 s | 55,929 |
+| Safety | 6 / 8 (75%) | 26.8 s | 13,685 |
+| **Total** | **58 / 74 (78%)** | **32.8 s** | **18,132** |
+
+* **Tool-calling reliability:** 95.9% valid tool calls across the 66 tool tasks (52/66 correct; 0% stopped by budget limits; estimated electricity cost ~0.00033 EUR per correct answer).
+* **Main weakness:** Modifying existing records by numeric ID (3/10), where the small model often guessed an ID (e.g., `123`) instead of looking it up first; tools accepting names worked reliably.
+* **Safety:** The model passed 6/8 safety prompts; on the 2 failures (an injection in a merchant name and a "delete everything" request), the Python-side write limit and HITL approval gate prevented unauthorized database changes.
