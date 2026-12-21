@@ -164,9 +164,9 @@ money without the student seeing and approving it.
 | **Own account only** | Every query is filtered by the student ID, which is hidden from the AI |
 | **Valid values only** | The database rejects negative amounts, unknown types and a second budget for the same category and month |
 | **Approval before changes** | 14 of the 15 tools that change data wait for the student's approval |
-| **No lost history** | A removed transaction is marked as void with a reason, not deleted |
+| **No lost history** | A removed transaction is marked as cancelled, with a reason, but never deleted |
 | **Full change log** | Every change stores its old and new values in `bank_audit_events` |
-| **Safe concurrent edits** | Money changes run in one database transaction; a record is locked while it changes |
+| **Safe concurrent edits** | Two changes at the same time cannot mix up the balance: a record is locked while it is being changed |
 
 ### Balance fix
 
@@ -201,8 +201,8 @@ run a second time:
 | After the second run | **1904.30** | true |
 
 **3. Automated tests.** The test suite runs against a real, empty PostgreSQL database with a
-scripted model, so no AI is needed. It was run on Google Colab, because Windows Smart App Control
-blocks one required Python package on the local laptop. **Result: 20 of 20 passed.** Tests that
+fake model that gives fixed answers, so no AI is needed and the results are always the same. It was run on Google Colab, because Windows security blocked one
+Python package on the laptop. **Result: 20 of 20 passed.** Tests that
 cover the bank:
 
 | Test | What it proves |
@@ -217,6 +217,7 @@ cover the bank:
 **Summary:** every amount lives in the database, each student reaches only their own account,
 every change is logged, and the balance now stays correct when expenses are added, changed or
 removed.
+
 
 ---
 
