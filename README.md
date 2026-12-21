@@ -44,16 +44,16 @@ flowchart TD
     end
 
     AI -->|no tool needed| ANS([Answer shown to student]):::user
-    AI -->|picks tool(s)| V
+    AI -->|"picks tool(s)"| V
 
     subgraph G["2 · Gate (gate)"]
         V{"Tool & category<br/>valid?"}:::safe -->|yes| L{"Within budget<br/>limits?"}:::safe
-        L -->|confirm=True| P{"Student<br/>approves?"}:::user
+        L -->|"confirm=True"| P{"Student<br/>approves?"}:::user
     end
 
-    V -->|no: error back to AI| C
+    V -->|"no: error back to AI"| C
     L -->|no| STOP([Stopped, nothing saved]):::safe
-    P -->|declined / feedback| C
+    P -->|"declined / feedback"| C
 
     subgraph TL["3 · Tools (parallel ToolNode)"]
         T["Read, calculate, or<br/>update PostgreSQL"]:::code --> REC["Audit-log change<br/>& tool result"]:::safe
@@ -67,6 +67,7 @@ flowchart TD
     classDef safe fill:#FAEEDA,stroke:#854F0B,color:#633806
     classDef user fill:#EAF3DE,stroke:#3B6D11,color:#27500A
     classDef code fill:#F1EFE8,stroke:#5F5E5A,color:#2C2C2A
+
 ```
 
 ### Key Safeguards & Architecture Highlights
